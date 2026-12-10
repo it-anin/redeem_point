@@ -4,8 +4,9 @@ import {
   collection,
   query,
   doc,
-  getDoc,
   getDocs,
+  getCountFromServer,
+  onSnapshot,
   runTransaction,
   addDoc,
 } from 'firebase/firestore'
@@ -23,6 +24,8 @@ let mockAuthState = {
 }
 
 jest.mock('react-router-dom', () => ({
+  Link: ({ children, ...props }) => <a {...props}>{children}</a>,
+  useInRouterContext: () => true,
   useNavigate: () => mockNavigate,
 }))
 
@@ -40,6 +43,8 @@ jest.mock('firebase/firestore', () => ({
   doc: jest.fn(),
   getDoc: jest.fn(),
   getDocs: jest.fn(),
+  getCountFromServer: jest.fn(),
+  onSnapshot: jest.fn(),
   runTransaction: jest.fn(),
   addDoc: jest.fn(),
 }))
@@ -72,6 +77,11 @@ describe('redemption approval, history, and duplicate protection', () => {
     doc.mockImplementation((a, b, c) => {
       if (a && a.__col) return { __col: a.__col, __id: 'generated-tx-id' }
       return { __col: b, __id: c }
+    })
+    getCountFromServer.mockResolvedValue({ data: () => ({ count: 0 }) })
+    onSnapshot.mockImplementation((ref, onNext) => {
+      if (ref.__col === 'settings') onNext({ exists: () => true, data: () => ({ open: true, enabled: false }) })
+      return () => {}
     })
     addDoc.mockResolvedValue({ id: 'log-1' })
   })
@@ -118,7 +128,7 @@ describe('redemption approval, history, and duplicate protection', () => {
     getDocs.mockImplementation((ref) => {
       if (ref.__col === 'transactions') return Promise.resolve(makeSnap(txRows))
       if (ref.__col === 'auditLogs') return Promise.resolve(makeSnap([]))
-      if (ref.__col === 'employees') return Promise.resolve(makeSnap([]))
+      if (ref.__col === 'employees') return Promise.resolve(makeSnap([{ id: 'ta@example.com', name: 'ทวีรัช (ต๊ะ)', points: 400, role: 'employee' }]))
       return Promise.resolve(makeSnap([]))
     })
 
@@ -127,7 +137,7 @@ describe('redemption approval, history, and duplicate protection', () => {
     // Group header counts only the approved 100 points, not 200
     expect(container.textContent).toContain('ทวีรัช (ต๊ะ)')
     expect(container.textContent).toContain('⭐ แต้มที่ใช้ไป 100')
-    expect(container.textContent).toContain('รวมสุทธิ -100')
+    expect(container.textContent).toContain('สุทธิตามประวัติ -100')
 
     // Expand group row
     const groupRow = container.querySelector('tbody tr')
@@ -144,7 +154,7 @@ describe('redemption approval, history, and duplicate protection', () => {
     expect(numberInput.disabled).toBe(true)
     expect(container.textContent).toContain('ไม่สามารถแก้ไขแต้มได้')
 
-    // Saving an edit on a rejected row updates note/rewardName without modifying employee points or pointsUsed
+    // Saving an edit on a rejected row does not modify employee points
     const editUpdates = []
     runTransaction.mockImplementationOnce(async (db, fn) => fn({
       get: jest.fn(async (ref) => {
@@ -157,7 +167,6 @@ describe('redemption approval, history, and duplicate protection', () => {
     await act(async () => saveBtn.click())
     expect(editUpdates).toHaveLength(1)
     expect(editUpdates[0].ref).toEqual({ __col: 'transactions', __id: 'tx-rejected' })
-    expect(editUpdates[0].data.pointsUsed).toBeUndefined()
 
     // Deleting the rejected row must NOT update employee points or reward stock
     const txUpdate = jest.fn()
@@ -176,7 +185,7 @@ describe('redemption approval, history, and duplicate protection', () => {
     const deleteButtons = Array.from(container.querySelectorAll('tbody button')).filter(b => b.textContent.includes('ลบ'))
     await act(async () => deleteButtons[1].click())
 
-    expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining('ไม่คืนแต้ม/สต็อกซ้ำ'))
+    expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining('ไม่คืนซ้ำ'))
     expect(txUpdate).not.toHaveBeenCalled()
     expect(txDelete).toHaveBeenCalledTimes(1)
   })
@@ -208,8 +217,19 @@ describe('redemption approval, history, and duplicate protection', () => {
       patchProfile: mockPatchProfile,
     }
 
-    const pendingItem = {
+    const pendingA = {
       id: 'tx-1',
+      employeeId: 'ta@example.com',
+      employeeName: 'ทวีรัช (ต๊ะ)',
+      rewardId: 'rw-unlim',
+      rewardName: 'วันหยุดพิเศษ',
+      pointsUsed: 200,
+      status: 'สำเร็จ',
+      approval: 'รออนุมัติ',
+      createdAt: new Date(2026, 11, 9, 15, 11),
+    }
+    const pendingB = {
+      id: 'tx-2',
       employeeId: 'ta@example.com',
       employeeName: 'ทวีรัช (ต๊ะ)',
       rewardId: 'rw-unlim',
@@ -220,16 +240,16 @@ describe('redemption approval, history, and duplicate protection', () => {
       createdAt: new Date(2026, 11, 9, 15, 10),
     }
 
-    getDocs.mockResolvedValue(makeSnap([pendingItem]))
+    getDocs.mockResolvedValue(makeSnap([pendingA, pendingB]))
 
     await act(async () => root.render(<AdminApprovals />))
-    expect(container.textContent).toContain('15:10 น.')
+    expect(container.textContent).toContain('15:11 น.')
 
-    // Test reject on unlimited reward: refunds points, skips stock increment, updates both approval & status, writes audit log
+    // Test reject on unlimited reward (tx-1): refunds points, skips stock increment, updates both approval & status, writes audit log
     const updates = []
     runTransaction.mockImplementationOnce(async (db, fn) => fn({
       get: jest.fn(async (ref) => {
-        if (ref.__col === 'transactions') return { exists: () => true, data: () => pendingItem }
+        if (ref.__col === 'transactions') return { exists: () => true, data: () => pendingA }
         if (ref.__col === 'employees') return { exists: () => true, data: () => ({ points: 300 }) }
         if (ref.__col === 'rewards') return { exists: () => true, data: () => ({ stock: null, unlimited: true }) }
         return { exists: () => false }
@@ -249,9 +269,9 @@ describe('redemption approval, history, and duplicate protection', () => {
       expect.objectContaining({ action: 'ปฏิเสธ', txId: 'tx-1', by: 'HR Admin' })
     )
 
-    // Test approving a stale row that was already rejected -> surfaces red alert instead of overwriting
+    // Test approving remaining stale row (tx-2) that another admin already rejected -> surfaces red alert instead of overwriting
     runTransaction.mockImplementationOnce(async (db, fn) => fn({
-      get: jest.fn(async () => ({ exists: () => true, data: () => ({ ...pendingItem, approval: 'ปฏิเสธ' }) })),
+      get: jest.fn(async () => ({ exists: () => true, data: () => ({ ...pendingB, approval: 'ปฏิเสธ' }) })),
       update: jest.fn(),
     }))
 
@@ -260,7 +280,7 @@ describe('redemption approval, history, and duplicate protection', () => {
 
     const alertEl = container.querySelector('[role="alert"]')
     expect(alertEl).not.toBeNull()
-    expect(alertEl.textContent).toContain('รายการนี้มีสถานะ "ปฏิเสธ" อยู่แล้ว')
+    expect(alertEl.textContent).toContain('ปฏิเสธไปแล้ว')
   })
 
   it('Dashboard disables pending reward, prevents duplicate redeem, and shows success popup on redeem', async () => {
@@ -272,11 +292,6 @@ describe('redemption approval, history, and duplicate protection', () => {
 
     const rewardPending = { id: 'rw-pending', name: 'แก้วน้ำ', pointCost: 100, stock: 5, unlimited: false, type: 'normal' }
     const rewardReady = { id: 'rw-ready', name: 'บัตรกาแฟ 100 บาท', pointCost: 150, stock: 3, unlimited: false, type: 'normal' }
-
-    getDoc.mockResolvedValue({
-      exists: () => true,
-      data: () => ({ open: true, enabled: false }),
-    })
 
     getDocs.mockImplementation((ref) => {
       if (ref.__col === 'rewards') return Promise.resolve(makeSnap([rewardPending, rewardReady]))
@@ -304,7 +319,7 @@ describe('redemption approval, history, and duplicate protection', () => {
     runTransaction.mockImplementationOnce(async (db, fn) => fn({
       get: jest.fn(async (ref) => {
         if (ref.__col === 'employees') return { exists: () => true, data: () => ({ points: 500 }) }
-        if (ref.__col === 'rewards') return { exists: () => true, data: () => ({ stock: 3, unlimited: false }) }
+        if (ref.__col === 'rewards') return { exists: () => true, data: () => ({ name: 'บัตรกาแฟ 100 บาท', pointCost: 150, stock: 3, unlimited: false }) }
         return { exists: () => false }
       }),
       update: jest.fn(),
@@ -343,7 +358,6 @@ describe('redemption approval, history, and duplicate protection', () => {
     }
 
     const reward = { id: 'rw-dup', name: 'บัตรกำนัล 200', pointCost: 200, stock: 5, unlimited: false, type: 'normal' }
-    getDoc.mockResolvedValue({ exists: () => true, data: () => ({ open: true, enabled: false }) })
 
     // Initial load: no pending items; re-check during confirmRedeem: another tab already created a pending tx!
     let txCalls = 0

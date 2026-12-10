@@ -2,11 +2,10 @@ import { useState, useEffect } from 'react'
 import { collection, query, where, getDocs } from 'firebase/firestore'
 import { db } from '../firebase'
 import { useAuth } from '../context/AuthContext'
+import { isRedemption, isRejected, spentOf } from '../pointsLedger'
 import {
-  isRejectedTx,
   getTxDisplayStatus,
   getTxStatusBadgeClass,
-  calcSpentPoints,
   formatThaiDateTime,
 } from '../utils/transactions'
 
@@ -32,10 +31,11 @@ export default function History() {
     fetch()
   }, [user.email])
 
-  // การแลกรางวัลเอง (มี rewardId) + รายการที่ admin บันทึกแทนให้ (addedByAdmin) — ไม่รวมแค่ admin ปรับแต้ม
-  const redeemed = transactions.filter(t => t.rewardId || t.addedByAdmin)
-  // ไม่นับรายการที่ถูกปฏิเสธ (คืนแต้มแล้ว) รวมในแต้มที่ใช้ไป
-  const totalSpent = calcSpentPoints(redeemed)
+  // การแลกรางวัลเอง (มี rewardId) + รายการที่ admin บันทึกแทนให้ (addedByAdmin) — ไม่รวม admin ปรับแต้ม และไม่รวมแถว "เพิ่มแต้ม" ที่ปุ่มเพิ่มรายการเวอร์ชันเก่าสร้าง
+  // (addedByAdmin เหมือนกันแต่ pointsUsed ติดลบ → เดิมโผล่เป็น "--500" และหักลด "แต้มที่ใช้ไป") ดู pointsLedger.js
+  const redeemed = transactions.filter(isRedemption)
+  // แต้มที่ใช้ไป = ไม่รวมรายการที่ถูกปฏิเสธ (คืนแต้มให้แล้ว) — แถวที่ปฏิเสธยังโชว์ในรายการพร้อมป้ายและขีดฆ่าแต้ม
+  const totalSpent = spentOf(transactions)
 
   return (
     <>
@@ -68,7 +68,7 @@ export default function History() {
       ) : (
         <div className="hist-list">
           {redeemed.map(t => {
-            const rejected = isRejectedTx(t)
+            const rejected = isRejected(t)
             return (
               <div key={t.id} className="hist-item" style={rejected ? { opacity: 0.78 } : undefined}>
                 <div className="hist-icon">🎁</div>
@@ -79,15 +79,14 @@ export default function History() {
                   </div>
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 4 }}>
-                  {rejected ? (
-                    <>
-                      <div className="hist-pts" style={{ color: 'var(--text-muted)', textDecoration: 'line-through' }}>
-                        -{t.pointsUsed?.toLocaleString()}
-                      </div>
-                      <div style={{ fontSize: 10, color: 'var(--text-muted)', fontWeight: 600 }}>คืนแต้มแล้ว</div>
-                    </>
-                  ) : (
-                    <div className="hist-pts neg">-{t.pointsUsed?.toLocaleString()}</div>
+                  <div
+                    className="hist-pts neg"
+                    style={rejected ? { color: 'var(--text-muted)', textDecoration: 'line-through', opacity: 0.65 } : undefined}
+                  >
+                    -{t.pointsUsed?.toLocaleString()}
+                  </div>
+                  {rejected && (
+                    <div style={{ fontSize: 10, color: 'var(--text-muted)', fontWeight: 600 }}>คืนแต้มแล้ว</div>
                   )}
                   <span className={`badge ${getTxStatusBadgeClass(t)}`}>{getTxDisplayStatus(t)}</span>
                 </div>

@@ -1,45 +1,33 @@
-export const APPROVAL_STATUS = {
-  PENDING: 'รออนุมัติ',
-  APPROVED: 'อนุมัติแล้ว',
-  REJECTED: 'ปฏิเสธ',
-}
+import { APPROVAL, isRejected, spentOf, netUsedOf } from '../pointsLedger'
+
+export const APPROVAL_STATUS = APPROVAL
 
 export function isRejectedTx(t) {
-  return t?.approval === APPROVAL_STATUS.REJECTED
+  return isRejected(t)
 }
 
 export function isPendingRedemption(t) {
-  return Boolean(t?.rewardId) && (t?.approval ?? APPROVAL_STATUS.PENDING) === APPROVAL_STATUS.PENDING
+  return Boolean(t?.rewardId) && (t?.approval ?? APPROVAL.PENDING) === APPROVAL.PENDING
 }
 
 // ใช้สถานะอนุมัติเป็นหลักสำหรับรายการแลกรางวัล (รองรับข้อมูลเก่าที่ status ยังเป็น "สำเร็จ")
 // และ fallback เป็น status สำหรับรายการปรับแต้มโดย Admin
 export function getTxDisplayStatus(t) {
   if (t?.approval) return t.approval
-  if (t?.rewardId) return APPROVAL_STATUS.PENDING
+  if (t?.rewardId) return APPROVAL.PENDING
   return t?.status ?? ''
 }
 
 export function getTxStatusBadgeClass(t) {
   const label = getTxDisplayStatus(t)
-  if (label === APPROVAL_STATUS.REJECTED || label === 'หักแต้ม') return 'badge-danger'
-  if (label === APPROVAL_STATUS.PENDING || label === 'เพิ่มแต้ม') return 'badge-warn'
+  if (label === APPROVAL.REJECTED || label === 'หักแต้ม') return 'badge-danger'
+  if (label === APPROVAL.PENDING || label === 'เพิ่มแต้ม') return 'badge-warn'
   return 'badge-success'
 }
 
-// ยอด "แต้มที่ใช้ไป" จากการแลกรางวัลจริง + รายการที่ admin บันทึกแทนให้ (ไม่นับรายการที่ถูกปฏิเสธ)
-export function calcSpentPoints(list) {
-  return list
-    .filter(t => (t.rewardId || t.addedByAdmin) && !isRejectedTx(t))
-    .reduce((sum, t) => sum + (t.pointsUsed ?? 0), 0)
-}
-
-// ยอดรวมสุทธิทุกรายการ (ไม่นับรายการที่ถูกปฏิเสธเพราะคืนแต้มไปแล้ว)
-export function calcNetPoints(list) {
-  return list
-    .filter(t => !isRejectedTx(t))
-    .reduce((sum, t) => sum + (t.pointsUsed ?? 0), 0)
-}
+// ยอด "แต้มที่ใช้ไป" และยอดรวมสุทธิ ใช้นิยามกลางจาก pointsLedger.js (ไม่นับรายการปฏิเสธและแถวเพิ่มแต้มเก่า)
+export const calcSpentPoints = spentOf
+export const calcNetPoints = netUsedOf
 
 export function toTxDate(createdAt) {
   if (!createdAt) return null

@@ -17,6 +17,7 @@ jest.mock('firebase/firestore', () => ({
   getDoc: jest.fn(),
   setDoc: jest.fn(),
   deleteDoc: jest.fn(),
+  onSnapshot: jest.fn(() => jest.fn()),
 }))
 
 function AuthState() {

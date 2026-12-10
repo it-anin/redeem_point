@@ -32,3 +32,8 @@ firebase-debug.log*
 # misc
 .DS_Store
 *.local
+
+# firebase emulator logs (npm run test:emulator)
+/firebase-debug.log
+/firestore-debug.log
+/ui-debug.log

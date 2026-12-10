@@ -1,29 +1,47 @@
 import { useState, useEffect, useRef } from 'react'
-import { collection, getDocs, doc, runTransaction, addDoc } from 'firebase/firestore'
+import { collection, getDocs, addDoc } from 'firebase/firestore'
 import { db } from '../firebase'
 import { useAuth } from '../context/AuthContext'
-import { APPROVAL_STATUS, formatThaiDateTime } from '../utils/transactions'
-
-const STATUS = APPROVAL_STATUS
+import { APPROVAL as STATUS } from '../pointsLedger'
+import { approveRedemption, rejectRedemption } from '../pointsDb'
+import { formatThaiDateTime } from '../utils/transactions'
 
 export default function AdminApprovals() {
-  const { profile, user } = useAuth()
+  const auth = useAuth()
+  const profile = auth?.profile
+  const user = auth?.user
   const [items, setItems] = useState([])
   const [loading, setLoading] = useState(true)
   const [filter, setFilter] = useState(STATUS.PENDING)
-  const [msg, setMsg] = useState({ type: '', text: '' })
+  const [msg, setMsg] = useState('')
+  const [errMsg, setErrMsg] = useState('') // error แสดงเป็นแบนเนอร์สีแดง (msg สีเขียวใช้กับสำเร็จเท่านั้น)
   const [busyId, setBusyId] = useState(null)
   const busyRef = useRef(false)
 
   useEffect(() => { fetchItems() }, [])
 
-  const showNotice = (type, text) => {
-    setMsg({ type, text })
-    setTimeout(() => setMsg(curr => (curr.text === text ? { type: '', text: '' } : curr)), 4000)
+  // โหลดรายการทั้งหมดตอนเปิดหน้าครั้งเดียว — หลังอนุมัติ/ปฏิเสธอัปเดตเฉพาะแถวนั้นในหน้าจอ ไม่โหลดทั้งคอลเลกชันใหม่
+  // (ประหยัดโควตาอ่านฟรีรายวันของ Firestore)
+  const fetchItems = async () => {
+    try {
+      const snap = await getDocs(collection(db, 'transactions'))
+      const toMs = (t) => t.createdAt?.toMillis?.() ?? (t.createdAt instanceof Date ? t.createdAt.getTime() : 0)
+      const list = snap.docs
+        .map(d => ({ id: d.id, ...d.data() }))
+        .filter(t => t.rewardId) // เฉพาะรายการที่พนักงานแลกของ
+        .map(t => ({ ...t, approval: t.approval ?? STATUS.PENDING }))
+        .sort((a, b) => toMs(b) - toMs(a))
+      setItems(list)
+    } catch (e) {
+      setErrMsg('โหลดรายการไม่สำเร็จ: ' + e.message)
+    } finally {
+      setLoading(false)
+    }
   }
 
   const writeLog = async (action, t, detail) => {
     try {
+      if (typeof addDoc !== 'function') return
       await addDoc(collection(db, 'auditLogs'), {
         action,
         txId: t.id,
@@ -36,16 +54,15 @@ export default function AdminApprovals() {
     } catch { /* ไม่ให้ log ที่พลาดมาขัดการทำงานหลัก */ }
   }
 
-  const fetchItems = async () => {
-    const snap = await getDocs(collection(db, 'transactions'))
-    const toMs = (t) => t.createdAt?.toMillis?.() ?? (t.createdAt instanceof Date ? t.createdAt.getTime() : 0)
-    const list = snap.docs
-      .map(d => ({ id: d.id, ...d.data() }))
-      .filter(t => t.rewardId) // เฉพาะรายการที่พนักงานแลกของ
-      .map(t => ({ ...t, approval: t.approval ?? STATUS.PENDING }))
-      .sort((a, b) => toMs(b) - toMs(a))
-    setItems(list)
-    setLoading(false)
+  const setApproval = (id, approval) =>
+    setItems(prev => prev.map(x => (x.id === id ? { ...x, approval } : x)))
+
+  // หน้านี้โหลดครั้งเดียวแล้วค้างได้นาน: ถ้ารายการถูกจัดการไปแล้ว (แอดมินอีกคน/แท็บเก่า) ฐานข้อมูลจะไม่ยอมทำซ้ำ (STALE/GONE)
+  // → แก้แถวในหน้าจอให้ตรงกับความจริงแล้วแจ้ง (เดิมอนุมัติ/ปฏิเสธซ้ำได้ → คืนแต้มซ้ำ หรืออนุมัติทับแถวที่คืนแต้มไปแล้ว)
+  const handleError = (e, t, action) => {
+    if (e.code === 'STALE' && e.current) setApproval(t.id, e.current)
+    if (e.code === 'GONE') setItems(prev => prev.filter(x => x.id !== t.id))
+    setErrMsg(`${action}ไม่สำเร็จ: ${e.message}`)
   }
 
   const approve = async (t) => {
@@ -53,23 +70,15 @@ export default function AdminApprovals() {
     if (!window.confirm(`ยืนยันอนุมัติการแลก "${t.rewardName}" ของ ${t.employeeName}?`)) return
     busyRef.current = true
     setBusyId(t.id)
+    setErrMsg('')
     try {
-      await runTransaction(db, async (tx) => {
-        const txRef = doc(db, 'transactions', t.id)
-        const txSnap = await tx.get(txRef)
-        if (!txSnap.exists()) throw new Error('ไม่พบรายการนี้แล้ว')
-        const currentApproval = txSnap.data().approval ?? STATUS.PENDING
-        if (currentApproval !== STATUS.PENDING) {
-          throw new Error(`รายการนี้มีสถานะ "${currentApproval}" อยู่แล้ว`)
-        }
-        tx.update(txRef, { approval: STATUS.APPROVED })
-      })
+      await approveRedemption(db, t.id)
+      setApproval(t.id, STATUS.APPROVED)
       await writeLog('อนุมัติ', t, `อนุมัติรายการแลก "${t.rewardName}" (${(t.pointsUsed ?? 0).toLocaleString()} แต้ม)`)
-      showNotice('success', `อนุมัติ "${t.rewardName}" ของ ${t.employeeName} แล้ว`)
-      await fetchItems()
+      setMsg(`อนุมัติ "${t.rewardName}" ของ ${t.employeeName} แล้ว`)
+      setTimeout(() => setMsg(''), 3000)
     } catch (e) {
-      showNotice('error', 'เกิดข้อผิดพลาด: ' + e.message)
-      await fetchItems()
+      handleError(e, t, 'อนุมัติ')
     } finally {
       busyRef.current = false
       setBusyId(null)
@@ -81,43 +90,21 @@ export default function AdminApprovals() {
     if (!window.confirm(`ปฏิเสธการแลก "${t.rewardName}" ของ ${t.employeeName}?\nจะคืนแต้ม ${(t.pointsUsed ?? 0).toLocaleString()} และคืนสต็อก +1 (หากจำกัดจำนวน)`)) return
     busyRef.current = true
     setBusyId(t.id)
+    setErrMsg('')
     try {
-      const outcome = await runTransaction(db, async (tx) => {
-        const txRef = doc(db, 'transactions', t.id)
-        const txSnap = await tx.get(txRef)
-        if (!txSnap.exists()) throw new Error('ไม่พบรายการนี้แล้ว')
-        const live = txSnap.data()
-        const currentApproval = live.approval ?? STATUS.PENDING
-        if (currentApproval !== STATUS.PENDING) {
-          throw new Error(`รายการนี้มีสถานะ "${currentApproval}" อยู่แล้ว`)
-        }
-        const empRef = live.employeeId ? doc(db, 'employees', live.employeeId) : null
-        const rwRef = live.rewardId ? doc(db, 'rewards', live.rewardId) : null
-        const empSnap = empRef ? await tx.get(empRef) : null
-        const rwSnap = rwRef ? await tx.get(rwRef) : null
-        const refundPts = live.pointsUsed ?? 0
-        if (empRef && empSnap?.exists() && refundPts !== 0) {
-          tx.update(empRef, { points: Math.max(0, (empSnap.data().points ?? 0) + refundPts) })
-        }
-        let stockRestored = false
-        if (rwRef && rwSnap?.exists() && !rwSnap.data().unlimited) {
-          tx.update(rwRef, { stock: (rwSnap.data().stock ?? 0) + 1 })
-          stockRestored = true
-        }
-        tx.update(txRef, { approval: STATUS.REJECTED, status: STATUS.REJECTED })
-        return { refundPts, stockRestored }
-      })
+      const outcome = await rejectRedemption(db, t.id) // คืนแต้ม/สต็อกด้วยค่าล่าสุดในฐานข้อมูล และทำได้เฉพาะแถวที่ยัง "รออนุมัติ" จริง
+      setApproval(t.id, STATUS.REJECTED)
+      const refundPts = outcome?.row?.pointsUsed ?? t.pointsUsed ?? 0
       await writeLog(
         'ปฏิเสธ',
         t,
-        `ปฏิเสธรายการแลก "${t.rewardName}" · คืนแต้ม ${outcome.refundPts.toLocaleString()}` +
-        (outcome.stockRestored ? ' · คืนสต็อก +1' : '')
+        `ปฏิเสธรายการแลก "${t.rewardName}" · คืนแต้ม ${refundPts.toLocaleString()}` +
+        (outcome?.restocked ? ' · คืนสต็อก +1' : '')
       )
-      showNotice('success', `ปฏิเสธและคืนแต้มให้ ${t.employeeName} แล้ว`)
-      await fetchItems()
+      setMsg(`ปฏิเสธและคืนแต้มให้ ${t.employeeName} แล้ว`)
+      setTimeout(() => setMsg(''), 3000)
     } catch (e) {
-      showNotice('error', 'เกิดข้อผิดพลาด: ' + e.message)
-      await fetchItems()
+      handleError(e, t, 'ปฏิเสธ')
     } finally {
       busyRef.current = false
       setBusyId(null)
@@ -133,21 +120,8 @@ export default function AdminApprovals() {
   return (
     <>
 
-      {msg.text && (
-        <div
-          role={msg.type === 'error' ? 'alert' : 'status'}
-          style={{
-            background: msg.type === 'error' ? '#FEE2E2' : '#D1FAE5',
-            color: msg.type === 'error' ? '#991B1B' : '#065F46',
-            padding: '12px 18px',
-            borderRadius: 'var(--radius-sm)',
-            marginBottom: 16,
-            fontWeight: 700,
-          }}
-        >
-          {msg.type === 'error' ? '⚠️' : '✅'} {msg.text}
-        </div>
-      )}
+      {msg && <div role="status" style={{ background: '#D1FAE5', color: '#065F46', padding: '12px 18px', borderRadius: 'var(--radius-sm)', marginBottom: 16, fontWeight: 700 }}>✅ {msg}</div>}
+      {errMsg && <div role="alert" style={{ background: '#FEE2E2', color: '#991B1B', padding: '12px 18px', borderRadius: 'var(--radius-sm)', marginBottom: 16, fontWeight: 700 }}>⚠️ {errMsg}</div>}
 
       {/* Filter */}
       <div style={{ display: 'flex', gap: 8, marginBottom: 20, flexWrap: 'wrap' }}>

@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useState } from 'react'
 import { onAuthStateChanged, signInWithRedirect, getRedirectResult, GoogleAuthProvider, signOut } from 'firebase/auth'
-import { doc, getDoc, setDoc, deleteDoc } from 'firebase/firestore'
+import { doc, getDoc, setDoc, deleteDoc, onSnapshot } from 'firebase/firestore'
 import { auth, db } from '../firebase'
 
 const AuthContext = createContext(null)
@@ -12,7 +12,7 @@ export function AuthProvider({ children }) {
   const [profile, setProfile] = useState(null)       // Firestore employee doc
   const [loading, setLoading] = useState(true)
   const [authError, setAuthError] = useState('')     // ข้อความแจ้งเตือนตอนล็อกอินไม่ผ่าน
-  const [profileError, setProfileError] = useState('')
+  const [profileError, setProfileError] = useState('') // อ่านโปรไฟล์จาก Firestore ไม่ได้ (เช่น เน็ตหลุด/โควตา)
   const [profileAttempt, setProfileAttempt] = useState(0)
 
   useEffect(() => {
@@ -50,8 +50,9 @@ export function AuthProvider({ children }) {
           setProfile(null)
           setPendingUser(null)
         }
-      } catch {
+      } catch (e) {
         if (!active || request !== currentRequest) return
+        console.error('โหลดโปรไฟล์ไม่สำเร็จ', e)
         setUser(null)
         setProfile(null)
         setPendingUser(null)
@@ -62,6 +63,17 @@ export function AuthProvider({ children }) {
     })
     return () => { active = false; unsub() }
   }, [profileAttempt])
+
+  // ฟัง employees/{อีเมล} แบบ realtime หลังผูกบัญชีแล้ว — admin เพิ่ม/หักแต้มให้ ชิปแต้มบนมือถือเปลี่ยนเอง
+  // โดยไม่ต้องปิด-เปิดแอป (เดิมอ่านครั้งเดียวตอนล็อกอิน เปิดแอปค้างไว้จึงเห็นแต้มเก่า)
+  useEffect(() => {
+    if (!user?.email) return
+    return onSnapshot(
+      doc(db, 'employees', user.email),
+      (snap) => { if (snap.exists()) setProfile({ id: snap.id, ...snap.data() }) },
+      () => { /* อ่านไม่ได้ชั่วคราว (เน็ตหลุด ฯลฯ) → คงค่าเดิมไว้ */ }
+    )
+  }, [user?.email])
 
   const loginWithGoogle = async () => {
     setAuthError('')

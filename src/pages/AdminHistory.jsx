@@ -1,14 +1,16 @@
 import { useState, useEffect, Fragment } from 'react'
-import { collection, query, orderBy, getDocs, doc, runTransaction, addDoc } from 'firebase/firestore'
+import { Link } from 'react-router-dom'
+import { collection, query, orderBy, getDocs, getCountFromServer, doc, runTransaction, addDoc } from 'firebase/firestore'
 import { db } from '../firebase'
 import { useAuth } from '../context/AuthContext'
+import ImportHistoryModal from '../components/ImportHistoryModal'
+import ReconcilePanel from '../components/ReconcilePanel'
+import { APPROVAL, isRejected, spentOf, netUsedOf } from '../pointsLedger'
+import { deleteHistoryRow, editHistoryRow } from '../pointsDb'
 import {
-  APPROVAL_STATUS,
-  isRejectedTx,
   getTxDisplayStatus,
   getTxStatusBadgeClass,
-  calcSpentPoints,
-  calcNetPoints,
+  toTxDate,
   formatThaiDateTime,
 } from '../utils/transactions'
 
@@ -18,6 +20,8 @@ export default function AdminHistory() {
   const [loading, setLoading] = useState(true)
   const [search, setSearch] = useState('')
   const [logs, setLogs] = useState([])
+  const [logsLoaded, setLogsLoaded] = useState(false) // โหลด log ทั้งหมดตอนเปิดแผงครั้งแรกเท่านั้น (ประหยัดโควตาอ่านของ Firestore)
+  const [logCount, setLogCount] = useState(null)      // จำนวน log — นับด้วย count query (~1 read) แทนการอ่านทุกแถว
   const [showLogs, setShowLogs] = useState(false)
   // Edit modal
   const [editTx, setEditTx] = useState(null)
@@ -26,10 +30,14 @@ export default function AdminHistory() {
   const [editReward, setEditReward] = useState('') // ชื่อรางวัลของรายการ
   const [saving, setSaving] = useState(false)
   const [msg, setMsg] = useState('')
-  // Add modal (เพิ่มรายการแลกเอง)
-  const [employees, setEmployees] = useState([])
+  const [errMsg, setErrMsg] = useState('') // error ระดับหน้า (แบนเนอร์สีแดง) — msg เป็นสีเขียวใช้กับสำเร็จเท่านั้น
+  // Add modal (บันทึกการแลกให้พนักงาน — หักแต้ม)
+  const [allEmployees, setAllEmployees] = useState([]) // ทุกคนใน employees (รวม admin) — ไว้โชว์อีเมล/ยอดแต้มจริงที่หัวกลุ่ม
   const [addModal, setAddModal] = useState(false)
   const [addForm, setAddForm] = useState({ employeeId: '', rewardName: '', points: '' })
+  const [addErr, setAddErr] = useState('')
+  const [importModal, setImportModal] = useState(false) // นำเข้าประวัติย้อนหลังจากระบบเก่า (src/components/ImportHistoryModal.jsx)
+  const [showReconcile, setShowReconcile] = useState(false) // แผง "ตรวจยอดแต้ม" (อ่านอย่างเดียว คำนวณจากข้อมูลที่โหลดไว้แล้ว)
   // เก็บ key พนักงานที่ "เปิด" ดูรายการแลกอยู่ (คลิกชื่อเพื่อเปิด/ปิด)
   const [expanded, setExpanded] = useState(new Set())
   const toggleExpand = (key) => {
@@ -40,18 +48,39 @@ export default function AdminHistory() {
     })
   }
 
-  useEffect(() => { fetchTx(); fetchLogs(); fetchEmployees() }, [])
+  // ตัวเลือกใน dropdown "บันทึกการแลก" (ไม่เอา admin) + หาบัญชีจริงจาก employeeId ของแต่ละกลุ่ม
+  const employees = allEmployees.filter(e => e.role !== 'admin')
+  const empById = Object.fromEntries(allEmployees.map(e => [e.id, e]))
+
+  // ⚠️ ประหยัดโควตาอ่านฟรีรายวันของ Firestore (Spark = 50,000 reads/วัน): ตอนเปิดหน้าโหลดแค่ ประวัติ + รายชื่อพนักงาน + "จำนวน" log
+  // ส่วน log ทั้งหมดโหลดตอนเปิดแผงครั้งแรก และหลัง เพิ่ม/แก้/ลบ จะอัปเดตเฉพาะแถว/ยอดที่เปลี่ยนในหน้าจอ — ไม่โหลดทั้งคอลเลกชันใหม่
+  useEffect(() => { fetchTx(); fetchEmployees(); fetchLogCount() }, [])
 
   const fetchEmployees = async () => {
-    const snap = await getDocs(collection(db, 'employees'))
-    setEmployees(snap.docs.map(d => ({ id: d.id, ...d.data() })).filter(e => e.role !== 'admin'))
+    try {
+      const snap = await getDocs(collection(db, 'employees'))
+      setAllEmployees(snap.docs.map(d => ({ id: d.id, ...d.data() })))
+    } catch (e) { setErrMsg('โหลดรายชื่อพนักงานไม่สำเร็จ: ' + e.message) }
   }
 
   const fetchTx = async () => {
-    const q = query(collection(db, 'transactions'), orderBy('createdAt', 'desc'))
-    const snap = await getDocs(q)
-    setTransactions(snap.docs.map(d => ({ id: d.id, ...d.data() })))
-    setLoading(false)
+    try {
+      const q = query(collection(db, 'transactions'), orderBy('createdAt', 'desc'))
+      const snap = await getDocs(q)
+      setTransactions(snap.docs.map(d => ({ id: d.id, ...d.data() })))
+    } catch (e) {
+      setErrMsg('โหลดประวัติไม่สำเร็จ: ' + e.message)
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const fetchLogCount = async () => {
+    try {
+      if (typeof getCountFromServer !== 'function') return
+      const snap = await getCountFromServer(collection(db, 'auditLogs'))
+      setLogCount(snap.data().count)
+    } catch { /* ไม่รู้จำนวนก็ไม่เป็นไร ปุ่มจะโชว์ … แทน */ }
   }
 
   const fetchLogs = async () => {
@@ -59,13 +88,20 @@ export default function AdminHistory() {
       const q = query(collection(db, 'auditLogs'), orderBy('at', 'desc'))
       const snap = await getDocs(q)
       setLogs(snap.docs.map(d => ({ id: d.id, ...d.data() })))
+      setLogCount(snap.size)
+      setLogsLoaded(true)
     } catch { setLogs([]) }
+  }
+
+  const toggleLogs = () => {
+    if (!showLogs && !logsLoaded) fetchLogs()
+    setShowLogs(v => !v)
   }
 
   // บันทึก log การแก้ไข/ลบ (เก็บถาวร แก้ไม่ได้)
   const writeLog = async (action, t, detail) => {
     try {
-      await addDoc(collection(db, 'auditLogs'), {
+      const entry = {
         action,
         txId: t.id,
         employeeName: t.employeeName ?? '',
@@ -73,8 +109,28 @@ export default function AdminHistory() {
         detail,
         by: profile?.name || profile?.email || user?.email || 'admin',
         at: new Date(),
-      })
+      }
+      const ref = await addDoc(collection(db, 'auditLogs'), entry)
+      // ใส่ log ใหม่ในหน้าจอเลย ไม่ต้องโหลด log ทั้งหมดใหม่
+      setLogs(prev => [{ id: ref.id, ...entry }, ...prev])
+      setLogCount(c => (c === null ? null : c + 1))
     } catch { /* ไม่ให้ log ที่พลาดมาขัดการทำงานหลัก */ }
+  }
+
+  // ยอดแต้มจริงของพนักงานที่เพิ่งเปลี่ยน (ได้จากใน transaction) → อัปเดตหัวกลุ่ม/dropdown ทันที ไม่ต้องโหลดรายชื่อใหม่
+  const patchBalance = (employeeId, points) =>
+    setAllEmployees(prev => prev.map(e => (e.id === employeeId ? { ...e, points } : e)))
+
+  // ผลจากโมดัลนำเข้า/ย้อนการนำเข้า → อัปเดตหน้าจอเอง (เติม/เอาแถวออก + ยอดใหม่ + log) ไม่โหลดคอลเลกชันใหม่ (ประหยัดโควตาอ่าน)
+  // เรียงใหม่ตาม createdAt เพราะแถวที่นำเข้ามีวันที่ย้อนหลัง (ไม่ใช่ใหม่สุดเสมอ)
+  const applyImportChange = async ({ addedRows = [], removedIds = [], balances = {}, log }) => {
+    const gone = new Set(removedIds)
+    const ms = (t) => toTxDate(t.createdAt)?.getTime() ?? 0
+    setTransactions(prev => [...addedRows, ...prev.filter(t => !gone.has(t.id))].sort((a, b) => ms(b) - ms(a)))
+    if (Object.keys(balances).length > 0) {
+      setAllEmployees(prev => prev.map(e => (e.id in balances ? { ...e, points: balances[e.id] } : e)))
+    }
+    if (log) await writeLog(log.action, { id: null }, log.detail)
   }
 
   const openEdit = (t) => {
@@ -86,157 +142,115 @@ export default function AdminHistory() {
 
   const saveEdit = async () => {
     if (!editTx) return
+    setErrMsg('')
+    const newEffect = isRejected(editTx) ? -(editTx.pointsUsed ?? 0) : Number(editEffect)
+    if (!Number.isFinite(newEffect)) { setErrMsg('แก้ไขไม่สำเร็จ: แต้มต้องเป็นตัวเลข'); return }
     setSaving(true)
     try {
-      const newEffect = Number(editEffect)
-      const outcome = await runTransaction(db, async (tx) => {
-        const txRef = doc(db, 'transactions', editTx.id)
-        const txSnap = await tx.get(txRef)
-        if (!txSnap.exists()) throw new Error('ไม่พบรายการนี้แล้ว')
-        const live = txSnap.data()
-        const liveRejected = isRejectedTx(live)
-        const liveOldEffect = -(live.pointsUsed ?? 0)
-        const liveDelta = liveRejected ? 0 : newEffect - liveOldEffect
-
-        let empSnap = null
-        const empRef = live.employeeId ? doc(db, 'employees', live.employeeId) : null
-        if (empRef && !liveRejected) empSnap = await tx.get(empRef)
-
-        // รายการที่ปฏิเสธไปแล้วคืนแต้มครบแล้ว → ห้ามแก้แต้ม/ห้ามกระทบยอดพนักงาน
-        if (liveRejected) {
-          tx.update(txRef, {
-            note: editNote,
-            rewardName: editReward,
-            editedAt: new Date(),
-          })
-          return { liveRejected: true, liveOldEffect, liveDelta: 0 }
-        }
-
-        // ปรับยอดสะสมของพนักงานตามส่วนต่าง
-        if (empRef && empSnap?.exists() && liveDelta !== 0) {
-          const newPts = Math.max(0, (empSnap.data().points ?? 0) + liveDelta)
-          tx.update(empRef, { points: newPts })
-        }
-        tx.update(txRef, {
-          pointsUsed: -newEffect,
-          note: editNote,
-          rewardName: editReward,
-          editedAt: new Date(),
-        })
-        return { liveRejected: false, liveOldEffect, liveDelta }
+      // ปรับยอดตามส่วนต่างจาก "ค่าล่าสุดในฐานข้อมูล" (ไม่ใช่แถวที่ค้างบนหน้าจอ) และแถวที่ปฏิเสธแล้วไม่ขยับยอด — ดู pointsDb.js
+      const { balance, delta, oldEffect, rejected } = await editHistoryRow(db, editTx.id, {
+        effect: newEffect, rewardName: editReward, note: editNote,
       })
+      // อัปเดตแถวในหน้าจอเลย (ไม่โหลดประวัติ/พนักงานทั้งหมดใหม่)
+      setTransactions(prev => prev.map(t => (t.id === editTx.id
+        ? { ...t, pointsUsed: rejected ? t.pointsUsed : 0 - newEffect, note: editNote, rewardName: editReward, editedAt: new Date() }
+        : t)))
+      if (balance !== null) patchBalance(editTx.employeeId, balance)
       const rewardChanged = (editTx.rewardName ?? '') !== editReward
-      const pointDetail = outcome.liveRejected
-        ? 'รายการปฏิเสธแล้ว (ไม่เปลี่ยนแต้ม)'
-        : `แต้ม ${outcome.liveOldEffect.toLocaleString()} → ${newEffect.toLocaleString()}` +
-          (outcome.liveDelta !== 0 ? ` (ปรับยอดพนักงาน ${outcome.liveDelta > 0 ? '+' : ''}${outcome.liveDelta.toLocaleString()})` : '')
       await writeLog('แก้ไข', { ...editTx, rewardName: editReward },
         (rewardChanged ? `รางวัล "${editTx.rewardName ?? '-'}" → "${editReward}" · ` : '') +
-        pointDetail +
+        `แต้ม ${oldEffect.toLocaleString()} → ${newEffect.toLocaleString()}` +
+        (delta !== 0 ? ` (ปรับยอดพนักงาน ${delta > 0 ? '+' : ''}${delta.toLocaleString()})` : rejected ? ' (แถวที่ปฏิเสธแล้ว ไม่กระทบยอด)' : '') +
         (editNote ? ` · โน้ต: ${editNote}` : ''))
       setEditTx(null)
       setMsg('แก้ไขรายการเรียบร้อย!')
       setTimeout(() => setMsg(''), 3000)
-      fetchTx()
-      fetchLogs()
     } catch (e) {
-      setMsg('เกิดข้อผิดพลาด: ' + e.message)
+      if (e.code === 'GONE') { setTransactions(prev => prev.filter(x => x.id !== editTx.id)); setEditTx(null) } // ถูกลบไปแล้ว (แอดมินอีกคน)
+      setErrMsg('แก้ไขไม่สำเร็จ: ' + e.message)
     } finally {
       setSaving(false)
     }
   }
 
   const deleteTx = async (t) => {
-    const rejected = isRejectedTx(t)
-    const refund = t.pointsUsed ?? 0
-    const confirmMsg = rejected
-      ? `ลบประวัตินี้?\n${t.employeeName} · ${t.rewardName}\n• รายการนี้ถูกปฏิเสธและคืนแต้มไปแล้ว (จะลบเฉพาะประวัติ ไม่คืนแต้ม/สต็อกซ้ำ)`
-      : `ลบรายการนี้?\n${t.employeeName} · ${t.rewardName}\n` +
-        (refund > 0 ? `• คืนแต้ม ${refund.toLocaleString()} ให้พนักงาน\n`
+    const rejected = isRejected(t)
+    const refund = rejected ? 0 : (t.pointsUsed ?? 0)
+    const confirmMsg =
+      `ลบรายการนี้?\n${t.employeeName} · ${t.rewardName}\n` +
+      (rejected
+        ? '• รายการนี้ถูกปฏิเสธไปแล้ว (คืนแต้ม/สต็อกให้พนักงานแล้ว) — ลบแถวอย่างเดียว ไม่คืนซ้ำ'
+        : (refund > 0 ? `• คืนแต้ม ${refund.toLocaleString()} ให้พนักงาน\n`
           : refund < 0 ? `• หักแต้ม ${Math.abs(refund).toLocaleString()} จากพนักงาน\n` : '') +
-        (t.rewardId ? '• คืนสต็อกรางวัล +1 (หากจำกัดจำนวน)' : '')
+          (t.rewardId ? '• คืนสต็อกรางวัล +1 (หากจำกัดจำนวน)' : ''))
     if (!window.confirm(confirmMsg)) return
+    setErrMsg('')
     try {
-      const outcome = await runTransaction(db, async (tx) => {
-        const txRef = doc(db, 'transactions', t.id)
-        const txSnap = await tx.get(txRef)
-        if (!txSnap.exists()) throw new Error('รายการนี้ถูกลบไปแล้ว')
-        const live = txSnap.data()
-        const liveRejected = isRejectedTx(live)
-        const liveRefund = live.pointsUsed ?? 0
-
-        const empRef = live.employeeId ? doc(db, 'employees', live.employeeId) : null
-        const rwRef = live.rewardId ? doc(db, 'rewards', live.rewardId) : null
-        const empSnap = (!liveRejected && empRef) ? await tx.get(empRef) : null
-        const rwSnap = (!liveRejected && rwRef) ? await tx.get(rwRef) : null
-
-        let stockRestored = false
-        if (!liveRejected) {
-          // คืนแต้มให้พนักงาน (ย้อนผลของรายการ)
-          if (empRef && empSnap?.exists() && liveRefund !== 0) {
-            tx.update(empRef, { points: Math.max(0, (empSnap.data().points ?? 0) + liveRefund) })
-          }
-          // คืนสต็อกรางวัล (ข้ามรางวัลแบบไม่จำกัด)
-          if (rwRef && rwSnap?.exists() && !rwSnap.data().unlimited) {
-            tx.update(rwRef, { stock: (rwSnap.data().stock ?? 0) + 1 })
-            stockRestored = true
-          }
-        }
-        tx.delete(txRef)
-        return { liveRejected, liveRefund, stockRestored }
-      })
-      const logDetail = outcome.liveRejected
-        ? 'ลบเฉพาะประวัติ (รายการปฏิเสธแล้ว ไม่คืนแต้ม/สต็อกซ้ำ)'
-        : 'ลบรายการ' +
-          (outcome.liveRefund > 0 ? ` · คืนแต้ม ${outcome.liveRefund.toLocaleString()}` : outcome.liveRefund < 0 ? ` · หักแต้ม ${Math.abs(outcome.liveRefund).toLocaleString()}` : '') +
-          (outcome.stockRestored ? ' · คืนสต็อก +1' : '')
-      await writeLog('ลบ', t, logDetail)
-      setMsg(outcome.liveRejected ? 'ลบประวัติรายการที่ปฏิเสธแล้ว (ไม่คืนแต้มซ้ำ)' : 'ลบรายการและคืนแต้มเรียบร้อย!')
+      // ย้อนผลของแถวนั้นด้วยค่าล่าสุดในฐานข้อมูล: ลบซ้ำจากหน้าค้างไม่คืนซ้ำ และแถวที่ปฏิเสธแล้วไม่คืนแต้ม/สต็อกซ้ำ — ดู pointsDb.js
+      const { balance, refund: refunded, restocked, rejected: wasRejected } = await deleteHistoryRow(db, t.id)
+      // เอาแถวออกจากหน้าจอเลย (ไม่โหลดประวัติ/พนักงานทั้งหมดใหม่)
+      setTransactions(prev => prev.filter(x => x.id !== t.id))
+      if (balance !== null) patchBalance(t.employeeId, balance)
+      await writeLog('ลบ', t,
+        'ลบรายการ' +
+        (wasRejected
+          ? ' · แถวที่ปฏิเสธแล้ว ไม่คืนแต้ม/สต็อกซ้ำ'
+          : (refunded > 0 ? ` · คืนแต้ม ${refunded.toLocaleString()}` : refunded < 0 ? ` · หักแต้ม ${Math.abs(refunded).toLocaleString()}` : '') +
+            (restocked ? ' · คืนสต็อก +1' : '')))
+      setMsg(wasRejected ? 'ลบรายการเรียบร้อย (ปฏิเสธไปแล้ว จึงไม่คืนแต้มซ้ำ)' : 'ลบรายการและคืนแต้มเรียบร้อย!')
       setTimeout(() => setMsg(''), 3000)
-      fetchTx()
-      fetchLogs()
     } catch (e) {
-      setMsg('เกิดข้อผิดพลาด: ' + e.message)
+      if (e.code === 'GONE') setTransactions(prev => prev.filter(x => x.id !== t.id)) // ถูกลบไปแล้ว (แอดมินอีกคน) — เอาออกจากหน้าจอ ไม่คืนซ้ำ
+      setErrMsg('ลบไม่สำเร็จ: ' + e.message)
     }
   }
 
-  // เพิ่มรายการแลกให้พนักงานเอง (admin) — หักแต้ม + สร้าง transaction แบบ atomic
+  // บันทึกการแลกให้พนักงาน (admin) — "หัก" แต้มจริง (ไม่ต่ำกว่า 0) + สร้าง transaction แบบ atomic
+  // ⚠️ ปุ่มนี้หักแต้มได้อย่างเดียว ไม่มีทางเพิ่มแต้ม — จะเพิ่มแต้มต้องไป พนักงาน → ✏️ แก้ไข → ปรับแต้ม
   const saveAdd = async () => {
     const emp = employees.find(e => e.id === addForm.employeeId)
     const name = addForm.rewardName.trim()
     const pts = Number(addForm.points) || 0
-    if (!emp) { setMsg('⚠️ กรุณาเลือกพนักงาน'); return }
-    if (!name) { setMsg('⚠️ กรุณาใส่ชื่อรางวัล'); return }
+    if (!emp) { setAddErr('กรุณาเลือกพนักงาน'); return }
+    if (!name) { setAddErr('กรุณาใส่ชื่อรางวัล'); return }
+    // กันใส่ค่าติดลบ: เดิมจะกลายเป็น "เพิ่มแต้ม" แบบเงียบๆ แต่ประวัติยังขึ้นเป็นรายการแลก
+    if (pts < 0) { setAddErr('ใส่แต้มเป็นเลขบวกเท่านั้น (ปุ่มนี้ใช้หักแต้ม) — ถ้าต้องการเพิ่มแต้ม ให้ไปที่ พนักงาน → ✏️ แก้ไข → ปรับแต้ม'); return }
+    setAddErr('')
     setSaving(true)
     try {
       const txRef = doc(collection(db, 'transactions'))
+      const newTx = {
+        employeeId: emp.id,
+        employeeName: emp.name,
+        rewardId: null,
+        rewardName: name,
+        pointsUsed: pts,            // บวก = ใช้แต้ม (หักจากพนักงาน)
+        createdAt: new Date(),
+        status: 'สำเร็จ',
+        approval: APPROVAL.APPROVED, // admin เพิ่มเอง = อนุมัติเลย
+        addedByAdmin: true,
+      }
+      let balance = null // ยอดแต้มจริงของพนักงานหลังหัก (null = ไม่เปลี่ยน)
       await runTransaction(db, async (tx) => {
         const empRef = doc(db, 'employees', emp.id)
         const empSnap = await tx.get(empRef)
         if (pts !== 0 && empSnap.exists()) {
-          tx.update(empRef, { points: Math.max(0, (empSnap.data().points ?? 0) - pts) })
+          balance = Math.max(0, (empSnap.data().points ?? 0) - pts)
+          tx.update(empRef, { points: balance })
         }
-        tx.set(txRef, {
-          employeeId: emp.id,
-          employeeName: emp.name,
-          rewardId: null,
-          rewardName: name,
-          pointsUsed: pts,            // บวก = ใช้แต้ม (หักจากพนักงาน)
-          createdAt: new Date(),
-          status: 'สำเร็จ',
-          approval: APPROVAL_STATUS.APPROVED, // admin เพิ่มเอง = อนุมัติเลย
-          addedByAdmin: true,
-        })
+        tx.set(txRef, newTx)
       })
+      // ใส่แถวใหม่ + ยอดคงเหลือใหม่ในหน้าจอเลย (ไม่โหลดประวัติ/พนักงานทั้งหมดใหม่ — รายการใหม่สุดอยู่บนสุดตามลำดับเดิม)
+      setTransactions(prev => [{ id: txRef.id, ...newTx }, ...prev])
+      if (balance !== null) patchBalance(emp.id, balance)
       await writeLog('เพิ่ม', { id: txRef.id, employeeName: emp.name, rewardName: name },
         `เพิ่มรายการแลก "${name}" (${pts.toLocaleString()} แต้ม)`)
       setAddModal(false)
       setAddForm({ employeeId: '', rewardName: '', points: '' })
-      setMsg('เพิ่มรายการเรียบร้อย!')
+      setMsg(pts > 0 ? `บันทึกการแลกและหักแต้ม ${pts.toLocaleString()} แต้มเรียบร้อย!` : 'บันทึกรายการเรียบร้อย (ไม่หักแต้ม)')
       setTimeout(() => setMsg(''), 3000)
-      fetchTx(); fetchLogs()
     } catch (e) {
-      setMsg('เกิดข้อผิดพลาด: ' + e.message)
+      setAddErr('บันทึกไม่สำเร็จ: ' + e.message) // โมดัลยังเปิดอยู่ → แสดง error ในโมดัลเลย (แบนเนอร์หน้าหลักถูกโมดัลบัง)
     } finally {
       setSaving(false)
     }
@@ -247,57 +261,60 @@ export default function AdminHistory() {
     t.rewardName?.toLowerCase().includes(search.toLowerCase())
   )
 
-  const totalPts = calcNetPoints(filtered)
-  const editIsRejected = isRejectedTx(editTx)
-  const delta = editIsRejected ? 0 : Number(editEffect) - (-(editTx?.pointsUsed ?? 0))
+  // ผลรวมไม่นับแถวที่ปฏิเสธ (คืนแต้มไปแล้ว) — นิยามกลางอยู่ที่ pointsLedger.js ใช้ตรงกันทุกหน้า
+  const totalPts = netUsedOf(filtered)
+  // แถวที่ปฏิเสธแล้วล็อกช่องแต้มไม่ให้แก้และไม่ขยับยอดแต้ม (ดู pointsDb.editHistoryRow) จึงไม่โชว์กล่อง "ยอดจะถูกปรับ"
+  const editRejected = isRejected(editTx)
+  const delta = editRejected ? 0 : Number(editEffect) - (-(editTx?.pointsUsed ?? 0))
 
   // แยกประวัติเป็นกลุ่มตามพนักงานแต่ละคน (เรียงชื่อ ก-ฮ, รายการในกลุ่มยังเรียงล่าสุดก่อนตามเดิม)
   const grouped = Object.values(
     filtered.reduce((acc, t) => {
       const key = t.employeeId ?? t.employeeName ?? '-'
-      if (!acc[key]) acc[key] = { key, employeeName: t.employeeName ?? '-', list: [] }
+      if (!acc[key]) acc[key] = { key, employeeId: t.employeeId ?? null, employeeName: t.employeeName ?? '-', list: [] }
       acc[key].list.push(t)
       return acc
     }, {})
   )
     .map(g => ({
       ...g,
-      subtotal: calcNetPoints(g.list),
-      // แต้มที่ใช้ไปจากการแลกรางวัลจริง (มี rewardId) + รายการที่ admin บันทึกแทนให้ (addedByAdmin) ไม่รวมรายการที่ปฏิเสธและไม่รวมปรับแต้มธรรมดา — ตรงกับ "แต้มที่ใช้ไป" ในหน้าประวัติของพนักงาน
-      spent: calcSpentPoints(g.list),
+      // บัญชีจริงใน employees ที่แถวเหล่านี้ผูกอยู่ (undefined = ไม่พบ เช่นถูกลบ/เปลี่ยนอีเมลไปแล้ว) — เอายอดแต้มจริงมาโชว์คู่กับยอดตามประวัติ
+      emp: g.employeeId ? empById[g.employeeId] : undefined,
+      // สุทธิตามประวัติ: ไม่รวมแถวที่ปฏิเสธ (คืนแต้มไปแล้ว) ไม่งั้นคนที่เคยถูกปฏิเสธจะไม่เท่ากับ "คงเหลือจริง" ทั้งที่ข้อมูลถูก
+      subtotal: netUsedOf(g.list),
+      // แต้มที่ใช้ไป = รายการแลกจริง (มี rewardId) + ที่ admin บันทึกแทนให้ (addedByAdmin, pointsUsed >= 0) ที่ไม่ถูกปฏิเสธ — ไม่รวม admin ปรับแต้ม และไม่รวมแถว
+      // "เพิ่มแต้ม" ของปุ่มเก่า (addedByAdmin แต่ติดลบ) — ตรงกับ "แต้มที่ใช้ไป" ในหน้าประวัติของพนักงาน (นิยามเดียวกันที่ pointsLedger.js)
+      spent: spentOf(g.list),
     }))
     .sort((a, b) => a.employeeName.localeCompare(b.employeeName, 'th'))
 
   return (
     <>
 
-      {msg && (
-        <div
-          style={{
-            background: msg.startsWith('เกิดข้อผิดพลาด') || msg.startsWith('⚠️') ? '#FEE2E2' : '#D1FAE5',
-            color: msg.startsWith('เกิดข้อผิดพลาด') || msg.startsWith('⚠️') ? '#991B1B' : '#065F46',
-            padding: '12px 18px',
-            borderRadius: 'var(--radius-sm)',
-            marginBottom: 16,
-            fontWeight: 700,
-          }}
-        >
-          {msg.startsWith('เกิดข้อผิดพลาด') || msg.startsWith('⚠️') ? '⚠️' : '✅'} {msg}
-        </div>
-      )}
+      {msg && <div style={{ background: '#D1FAE5', color: '#065F46', padding: '12px 18px', borderRadius: 'var(--radius-sm)', marginBottom: 16, fontWeight: 700 }}>✅ {msg}</div>}
+      {errMsg && <div style={{ background: '#FEE2E2', color: '#991B1B', padding: '12px 18px', borderRadius: 'var(--radius-sm)', marginBottom: 16, fontWeight: 700 }}>⚠️ {errMsg}</div>}
 
       <div style={{ display: 'flex', gap: 12, alignItems: 'center', marginBottom: 20, flexWrap: 'wrap' }}>
         <input className="input" style={{ maxWidth: 300 }} placeholder="🔍 ค้นหาชื่อ / รางวัล..." value={search} onChange={e => setSearch(e.target.value)} />
         <div style={{ fontSize: 13, color: 'var(--text-muted)', fontWeight: 600 }}>
           พบ {filtered.length} รายการ · รวม {totalPts.toLocaleString()} แต้ม
         </div>
-        <button className="btn-primary" style={{ marginLeft: 'auto', padding: '8px 16px', fontSize: 13 }} onClick={() => { setAddForm({ employeeId: '', rewardName: '', points: '' }); setAddModal(true) }}>
-          ➕ เพิ่มรายการ
+        <button className="btn-primary" title="บันทึกการแลกให้พนักงานและหักแต้ม — ไม่ใช่การเพิ่มแต้ม (เพิ่มแต้มที่เมนู พนักงาน)" style={{ marginLeft: 'auto', padding: '8px 16px', fontSize: 13 }} onClick={() => { setAddForm({ employeeId: '', rewardName: '', points: '' }); setAddErr(''); setAddModal(true) }}>
+          🎁 บันทึกการแลก (หักแต้ม)
         </button>
-        <button className="btn-primary" style={{ padding: '8px 16px', fontSize: 13 }} onClick={() => setShowLogs(v => !v)}>
-          📋 บันทึกการแก้ไข ({logs.length})
+        <button className="btn-primary" title="วางประวัติการแลกจากระบบเก่า (Excel) นำเข้าทีเดียวหลายคน พร้อมตั้งยอดคงเหลือให้ตรง" disabled={loading || allEmployees.length === 0} style={{ padding: '8px 16px', fontSize: 13 }} onClick={() => setImportModal(true)}>
+          📥 นำเข้าประวัติย้อนหลัง
+        </button>
+        <button className="btn-primary" title="เทียบ 'คงเหลือจริง' กับ 'สุทธิตามประวัติ' ของทุกคน — อ่านอย่างเดียว คำนวณจากข้อมูลที่โหลดไว้แล้ว ไม่เพิ่มการอ่านฐานข้อมูล" disabled={loading || allEmployees.length === 0} style={{ padding: '8px 16px', fontSize: 13 }} onClick={() => setShowReconcile(v => !v)}>
+          🔎 ตรวจยอดแต้ม
+        </button>
+        <button className="btn-primary" style={{ padding: '8px 16px', fontSize: 13 }} onClick={toggleLogs}>
+          📋 บันทึกการแก้ไข ({logsLoaded ? logs.length : (logCount ?? '…')})
         </button>
       </div>
+
+      {/* ตรวจยอดแต้ม — เทียบยอดจริงกับประวัติของทุกคน (อ่านอย่างเดียว) */}
+      {showReconcile && <ReconcilePanel employees={allEmployees} transactions={transactions} onClose={() => setShowReconcile(false)} />}
 
       {/* Audit log */}
       {showLogs && (
@@ -309,14 +326,18 @@ export default function AdminHistory() {
             <div style={{ maxHeight: 320, overflowY: 'auto' }}>
               {logs.map(l => {
                 const isReset = l.action === 'reset_points'
-                const actionLabel = isReset ? 'รีเซ็ตแต้ม' : l.action
+                const isImport = l.action === 'import_history'
+                const isRollback = l.action === 'import_rollback'
+                const actionLabel = isReset ? 'รีเซ็ตแต้ม' : isImport ? 'นำเข้าประวัติ' : isRollback ? 'ย้อนการนำเข้า' : l.action
                 const badgeClass = l.action === 'อนุมัติ'
                   ? 'badge-success'
-                  : (l.action === 'ลบ' || l.action === 'ปฏิเสธ' || isReset)
+                  : (l.action === 'ลบ' || l.action === 'ปฏิเสธ' || isReset || isRollback)
                     ? 'badge-danger'
                     : 'badge-warn'
                 const title = isReset
                   ? '♻️ รีเซ็ตแต้มทั้งระบบ'
+                  : isImport ? '📥 นำเข้าประวัติการแลกย้อนหลัง'
+                  : isRollback ? '↩️ ย้อนการนำเข้าประวัติ'
                   : `${l.employeeName} · 🎁 ${l.rewardName}`
                 return (
                 <div key={l.id} style={{ display: 'flex', alignItems: 'flex-start', gap: 10, padding: '12px 18px', borderBottom: '1px solid var(--border)' }}>
@@ -325,7 +346,7 @@ export default function AdminHistory() {
                     <div style={{ fontSize: 13, fontWeight: 700 }}>{title}</div>
                     <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>{l.detail}</div>
                     <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2 }}>
-                      โดย {l.by} · {l.at?.toDate?.()?.toLocaleString('th-TH', { dateStyle: 'medium', timeStyle: 'short' }) ?? ''}
+                      โดย {l.by} · {toTxDate(l.at)?.toLocaleString('th-TH', { dateStyle: 'medium', timeStyle: 'short' }) ?? ''}
                     </div>
                   </div>
                 </div>
@@ -359,49 +380,58 @@ export default function AdminHistory() {
                 <Fragment key={g.key}>
                   <tr onClick={() => toggleExpand(g.key)} style={{ cursor: 'pointer' }}>
                     <td colSpan={5} style={{ background: 'var(--bg)', padding: '10px 14px' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                         <span style={{ fontSize: 11, color: 'var(--text-muted)', transform: isOpen ? 'rotate(90deg)' : 'none', transition: 'transform .15s', display: 'inline-block', width: 12 }}>▶</span>
                         <div className="avatar" style={{ width: 26, height: 26, fontSize: 11, flexShrink: 0 }}>{g.employeeName?.[0]}</div>
                         <span style={{ fontWeight: 800, color: 'var(--primary-dark)', fontSize: 13 }}>{g.employeeName}</span>
                         <span style={{ color: 'var(--text-muted)', fontWeight: 600, fontSize: 12 }}>({g.list.length} รายการ)</span>
-                        <span style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 12 }}>
+                        {/* อีเมลของบัญชีที่แถวเหล่านี้ผูกอยู่ — ถ้าไม่พบใน employees แปลว่าพนักงานคนนี้เห็นประวัติ/แต้มชุดนี้ไม่ได้ */}
+                        {g.employeeId && (g.emp
+                          ? <span style={{ color: 'var(--text-muted)', fontWeight: 600, fontSize: 11 }}>{g.employeeId}</span>
+                          : <span title="ไม่มีบัญชีนี้ในรายชื่อพนักงานแล้ว (ถูกลบ หรือเปลี่ยนอีเมล) — พนักงานจะไม่เห็นรายการเหล่านี้ที่มือถือ" style={{ color: '#991B1B', fontWeight: 700, fontSize: 11 }}>⚠️ ไม่พบบัญชี {g.employeeId}</span>)}
+                        <span style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
                           <span style={{ fontWeight: 800, fontSize: 13, color: 'var(--primary-dark)' }}>
                             ⭐ แต้มที่ใช้ไป {g.spent.toLocaleString()}
                           </span>
-                          <span style={{ fontWeight: 700, fontSize: 12, color: g.subtotal > 0 ? 'var(--text-muted)' : '#065F46' }}>
-                            รวมสุทธิ {g.subtotal > 0 ? `-${g.subtotal.toLocaleString()}` : `+${Math.abs(g.subtotal).toLocaleString()}`}
+                          <span title="ผลรวมจากแถวในประวัติเท่านั้น ไม่ใช่ยอดแต้มจริงของพนักงาน" style={{ fontWeight: 700, fontSize: 12, color: g.subtotal > 0 ? 'var(--text-muted)' : '#065F46' }}>
+                            สุทธิตามประวัติ {g.subtotal > 0 ? `-${g.subtotal.toLocaleString()}` : `+${Math.abs(g.subtotal).toLocaleString()}`}
                           </span>
+                          {g.emp && (
+                            <span title="แต้มคงเหลือจริงของพนักงานตอนนี้ (employees.points) — ตัวเลขเดียวกับหน้า พนักงาน และบนมือถือ" style={{ fontWeight: 800, fontSize: 13, color: 'var(--primary-dark)', background: '#fff', border: '1.5px solid var(--border)', borderRadius: 999, padding: '2px 10px' }}>
+                              💰 คงเหลือจริง {(g.emp.points ?? 0).toLocaleString()}
+                            </span>
+                          )}
                         </span>
                       </div>
                     </td>
                   </tr>
                   {isOpen && g.list.map(t => {
-                    const rejected = isRejectedTx(t)
+                    const rejected = isRejected(t)
                     return (
                     <tr key={t.id} style={rejected ? { opacity: 0.78 } : undefined}>
                       <td style={{ fontSize: 13 }}>
                         🎁 {t.rewardId
                           ? `แลกแต้ม ${t.rewardName}`
                           : (t.rewardName === 'ปรับแต้มโดย Admin' ? 'เพิ่มแต้มโดย Admin' : t.rewardName)}
+                        {t.imported && <span title="นำเข้าจากระบบเก่า" style={{ fontSize: 10, color: 'var(--text-muted)', fontWeight: 700, marginLeft: 6 }}>· นำเข้า</span>}
                         {t.note && <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2 }}>📝 {t.note}</div>}
                       </td>
-                      <td style={{ textAlign: 'right', fontWeight: 800, color: rejected ? 'var(--text-muted)' : 'var(--primary-dark)' }}>
-                        {rejected ? (
-                          <>
-                            <span style={{ textDecoration: 'line-through' }}>
-                              -{t.pointsUsed?.toLocaleString()}
-                            </span>
-                            <div style={{ fontSize: 10, fontWeight: 600 }}>คืนแต้มแล้ว</div>
-                          </>
-                        ) : (
-                          t.pointsUsed > 0 ? `-${t.pointsUsed?.toLocaleString()}` : `+${Math.abs(t.pointsUsed ?? 0).toLocaleString()}`
+                      <td style={{ textAlign: 'right', fontWeight: 800, color: rejected ? 'var(--text-muted)' : 'var(--primary-dark)', ...(rejected ? { textDecoration: 'line-through', opacity: 0.65 } : {}) }}>
+                        {t.pointsUsed > 0 ? `-${t.pointsUsed?.toLocaleString()}` : `+${Math.abs(t.pointsUsed ?? 0).toLocaleString()}`}
+                        {rejected && (
+                          <div>
+                            <span style={{ fontSize: 10, fontWeight: 600, display: 'inline-block' }}>คืนแต้มแล้ว</span>
+                          </div>
                         )}
                       </td>
                       <td style={{ fontSize: 12, color: 'var(--text-muted)' }}>
                         {formatThaiDateTime(t.createdAt)}
                       </td>
                       <td style={{ textAlign: 'center' }}>
-                        <span className={`badge ${getTxStatusBadgeClass(t)}`}>
+                        <span
+                          className={`badge ${getTxStatusBadgeClass(t)}`}
+                          title={rejected ? 'ปฏิเสธแล้ว — คืนแต้ม/สต็อกให้พนักงานไปแล้ว (ลบ/แก้แถวนี้จะไม่กระทบยอดแต้ม)' : undefined}
+                        >
                           {getTxDisplayStatus(t)}
                         </span>
                       </td>
@@ -422,6 +452,16 @@ export default function AdminHistory() {
         </div>
       )}
 
+      {/* Import modal — นำเข้าประวัติการแลกย้อนหลังจากระบบเก่า (ตั้งยอด + ใส่ประวัติเป็นกลุ่ม) */}
+      {importModal && (
+        <ImportHistoryModal
+          employees={allEmployees}
+          transactions={transactions}
+          onClose={() => setImportModal(false)}
+          onChanged={applyImportChange}
+        />
+      )}
+
       {/* Edit modal */}
       {editTx && (
         <div style={{ position: 'fixed', inset: 0, background: 'rgba(46,31,14,0.35)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000, padding: 20 }}>
@@ -438,19 +478,19 @@ export default function AdminHistory() {
               type="number"
               value={editEffect}
               onChange={e => setEditEffect(e.target.value)}
-              disabled={editIsRejected}
-              style={{ marginBottom: editIsRejected ? 8 : 12, ...(editIsRejected ? { opacity: 0.65, cursor: 'not-allowed' } : {}) }}
+              disabled={editRejected}
+              style={{ marginBottom: 12, ...(editRejected ? { opacity: 0.65, cursor: 'not-allowed' } : {}) }}
               placeholder="เช่น 100 หรือ -50"
             />
-            {editIsRejected && (
-              <div style={{ background: '#FEF3C7', color: '#92400E', padding: '8px 12px', borderRadius: 'var(--radius-sm)', marginBottom: 12, fontSize: 12, fontWeight: 600 }}>
-                🔒 รายการนี้ถูกปฏิเสธและคืนแต้มไปแล้ว ไม่สามารถแก้ไขแต้มได้ (แก้ได้เฉพาะชื่อรายการและรายละเอียด)
-              </div>
-            )}
 
             <label style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-muted)', display: 'block', marginBottom: 6 }}>รายละเอียด</label>
             <input className="input" value={editNote} onChange={e => setEditNote(e.target.value)} style={{ marginBottom: 16 }} placeholder="เช่น แก้ไขยอดผิด / โบนัสพิเศษ" />
 
+            {editRejected && (
+              <div style={{ background: '#FEF3C7', color: '#92400E', padding: '10px 14px', borderRadius: 'var(--radius-sm)', marginBottom: 16, fontSize: 12, fontWeight: 700, lineHeight: 1.6 }}>
+                🔒 รายการนี้ถูกปฏิเสธแล้ว (คืนแต้ม/สต็อกให้พนักงานไปแล้ว) — ไม่สามารถแก้ไขแต้มได้ และ <u>ไม่กระทบยอดแต้ม</u> (แก้ได้เฉพาะชื่อรายการและรายละเอียด)
+              </div>
+            )}
             {delta !== 0 && (
               <div style={{ background: delta > 0 ? '#D1FAE5' : '#FEE2E2', color: delta > 0 ? '#065F46' : '#991B1B', padding: '10px 14px', borderRadius: 'var(--radius-sm)', marginBottom: 16, fontSize: 13, fontWeight: 700 }}>
                 {delta > 0 ? '➕' : '➖'} ยอดสะสมของพนักงานจะถูกปรับ {delta > 0 ? '+' : ''}{delta.toLocaleString()} แต้ม
@@ -465,12 +505,17 @@ export default function AdminHistory() {
         </div>
       )}
 
-      {/* Add modal — เพิ่มรายการแลกให้พนักงานเอง */}
+      {/* Add modal — บันทึกการแลกให้พนักงาน (หักแต้ม) */}
       {addModal && (
         <div style={{ position: 'fixed', inset: 0, background: 'rgba(46,31,14,0.35)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000, padding: 20 }}>
-          <div className="card" style={{ maxWidth: 400, width: '100%', padding: 28 }}>
-            <div style={{ fontSize: 16, fontWeight: 800, marginBottom: 4 }}>➕ เพิ่มรายการแลก</div>
-            <div style={{ fontSize: 13, color: 'var(--text-muted)', marginBottom: 20 }}>บันทึกการแลกของรางวัลให้พนักงาน (หักแต้มให้อัตโนมัติ)</div>
+          <div className="card" style={{ maxWidth: 400, width: '100%', padding: 28, maxHeight: '90vh', overflowY: 'auto' }}>
+            <div style={{ fontSize: 16, fontWeight: 800, marginBottom: 4 }}>🎁 บันทึกการแลกของรางวัล</div>
+            <div style={{ fontSize: 13, color: 'var(--text-muted)', marginBottom: 12 }}>บันทึกการแลกให้พนักงาน และ <b>หักแต้ม</b> ออกจากยอดของพนักงานให้อัตโนมัติ (หักแล้วไม่ต่ำกว่า 0)</div>
+
+            <div style={{ background: '#FEF3C7', color: '#92400E', padding: '10px 14px', borderRadius: 'var(--radius-sm)', marginBottom: 16, fontSize: 12, fontWeight: 700, lineHeight: 1.6 }}>
+              💡 ต้องการ <u>เพิ่มแต้ม</u> ให้พนักงาน? ทำที่เมนู <b>พนักงาน → ✏️ แก้ไข → ปรับแต้ม</b> (ใส่เลขบวก){' '}
+              <Link to="/admin/employees" style={{ color: 'inherit', textDecoration: 'underline' }}>ไปหน้าพนักงาน →</Link>
+            </div>
 
             <label style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-muted)', display: 'block', marginBottom: 6 }}>พนักงาน *</label>
             <select className="input" value={addForm.employeeId} onChange={e => setAddForm(f => ({ ...f, employeeId: e.target.value }))} style={{ marginBottom: 12 }}>
@@ -484,7 +529,7 @@ export default function AdminHistory() {
             <input className="input" value={addForm.rewardName} onChange={e => setAddForm(f => ({ ...f, rewardName: e.target.value }))} style={{ marginBottom: 12 }} placeholder="เช่น บัตรกำนัล 200 บาท" />
 
             <label style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-muted)', display: 'block', marginBottom: 6 }}>แต้มที่ใช้ (หักจากพนักงาน)</label>
-            <input className="input" type="number" min={0} value={addForm.points} onChange={e => setAddForm(f => ({ ...f, points: e.target.value }))} style={{ marginBottom: 16 }} placeholder="เช่น 350 (ใส่ 0 ถ้าไม่หักแต้ม)" />
+            <input className="input" type="number" min={0} value={addForm.points} onChange={e => setAddForm(f => ({ ...f, points: e.target.value }))} style={{ marginBottom: 16 }} placeholder="เช่น 350 (ใส่ 0 = บันทึกเฉยๆ ไม่หักแต้ม)" />
 
             {Number(addForm.points) > 0 && addForm.employeeId && (() => {
               const emp = employees.find(e => e.id === addForm.employeeId)
@@ -496,9 +541,15 @@ export default function AdminHistory() {
               )
             })()}
 
+            {addErr && (
+              <div style={{ background: '#FEE2E2', color: '#991B1B', padding: '10px 14px', borderRadius: 'var(--radius-sm)', marginBottom: 16, fontSize: 13, fontWeight: 700 }}>
+                ⚠️ {addErr}
+              </div>
+            )}
+
             <div style={{ display: 'flex', gap: 10 }}>
               <button className="btn-danger" style={{ flex: 1 }} onClick={() => setAddModal(false)} disabled={saving}>ยกเลิก</button>
-              <button className="btn-primary" style={{ flex: 1, padding: '10px' }} onClick={saveAdd} disabled={saving}>{saving ? 'กำลังบันทึก...' : 'เพิ่มรายการ'}</button>
+              <button className="btn-primary" style={{ flex: 1, padding: '10px' }} onClick={saveAdd} disabled={saving}>{saving ? 'กำลังบันทึก...' : (Number(addForm.points) > 0 ? 'บันทึกและหักแต้ม' : 'บันทึกรายการ')}</button>
             </div>
           </div>
         </div>

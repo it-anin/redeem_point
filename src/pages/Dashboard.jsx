@@ -1,10 +1,12 @@
 import { useState, useEffect, useRef } from 'react'
-import { useNavigate } from 'react-router-dom'
-import { collection, getDocs, doc, getDoc, runTransaction, query, where } from 'firebase/firestore'
+import { useInRouterContext, useNavigate } from 'react-router-dom'
+import { collection, getDocs, doc, onSnapshot, query, where } from 'firebase/firestore'
 import { db } from '../firebase'
 import { useAuth } from '../context/AuthContext'
 import RewardCard from '../components/RewardCard'
 import RewardSectionLabel from '../components/RewardSectionLabel'
+import { redeemReward } from '../pointsDb'
+import { useRedeemOpen } from '../useRedeemOpen'
 import { isPendingRedemption } from '../utils/transactions'
 
 // อัปโหลดรูปขึ้น Cloudinary (unsigned) แล้วคืน URL
@@ -25,24 +27,51 @@ async function uploadToCloudinary(file) {
 // dateY/dateM/dateD = 0 → ไม่จำกัดวัน (ทุกวัน); ถ้ากำหนด → เปิดเฉพาะวันนั้น
 const DEFAULT_REDEEM_CFG = { open: true, enabled: true, hour: 15, minute: 0, dateY: 0, dateM: 0, dateD: 0 }
 
-// เปิดให้แลกตอนนี้ไหม? (เทียบเวลาเครื่อง — ฝั่ง server มี Firestore Rules กันอีกชั้น)
-function isOpenNow(cfg) {
-  if (!cfg?.enabled) return true
-  const now = new Date()
-  // ถ้ากำหนดวันเจาะจง → ต้องตรงวันนั้น (getMonth() เป็น 0-based จึง +1)
-  if (cfg.dateY) {
-    if (now.getFullYear() !== cfg.dateY || (now.getMonth() + 1) !== cfg.dateM || now.getDate() !== cfg.dateD) return false
-  }
-  return now.getHours() * 60 + now.getMinutes() >= (cfg.hour || 0) * 60 + (cfg.minute || 0)
-}
 const pad2 = (n) => String(n ?? 0).padStart(2, '0')
 const fmtTime = (cfg) => `${pad2(cfg?.hour)}:${pad2(cfg?.minute)}`
 // ป้ายบนปุ่ม: ถ้ามีวันเจาะจง โชว์ "DD/MM HH:MM" ไม่งั้นโชว์แค่เวลา
 const fmtWhen = (cfg) => cfg?.dateY ? `${pad2(cfg.dateD)}/${pad2(cfg.dateM)} ${fmtTime(cfg)}` : fmtTime(cfg)
 
+// ปุ่ม "ดูประวัติการแลก" ที่ใช้ useNavigate เมื่ออยู่ใน BrowserRouter และ fallback ปลอดภัยเมื่อ render เดี่ยวในเทสต์
+function RouterHistoryButton({ onBeforeNavigate }) {
+  const navigate = useNavigate()
+  return (
+    <button
+      type="button"
+      className="btn-primary"
+      style={{ flex: 1, padding: '10px 8px', background: 'var(--surface)', color: 'var(--primary-dark)' }}
+      onClick={() => {
+        onBeforeNavigate()
+        const previewEmployee = typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('preview') === 'employee'
+        navigate(previewEmployee ? '/history?preview=employee' : '/history')
+      }}
+    >
+      ดูประวัติการแลก
+    </button>
+  )
+}
+
+function SafeHistoryButton({ onBeforeNavigate }) {
+  const inRouter = typeof useInRouterContext === 'function' ? useInRouterContext() : false
+  if (inRouter) return <RouterHistoryButton onBeforeNavigate={onBeforeNavigate} />
+  return (
+    <button
+      type="button"
+      className="btn-primary"
+      style={{ flex: 1, padding: '10px 8px', background: 'var(--surface)', color: 'var(--primary-dark)' }}
+      onClick={() => {
+        onBeforeNavigate()
+        const previewEmployee = typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('preview') === 'employee'
+        window.location.assign(previewEmployee ? '/history?preview=employee' : '/history')
+      }}
+    >
+      ดูประวัติการแลก
+    </button>
+  )
+}
+
 export default function Dashboard() {
   const { profile, user, patchProfile } = useAuth()
-  const navigate = useNavigate()
   const submittingRef = useRef(false)
   const [rewards, setRewards] = useState([])
   const [loadingRewards, setLoadingRewards] = useState(true)
@@ -65,48 +94,53 @@ export default function Dashboard() {
   const [approvedList, setApprovedList] = useState([]) // รางวัลที่เพิ่งได้รับการอนุมัติ
   // เวลาเปิดแลก (อ่านจาก settings/redeem ที่ admin ตั้ง) + สถานะเปิด/ปิดตอนนี้
   const [redeemCfg, setRedeemCfg] = useState(DEFAULT_REDEEM_CFG)
-  const [redeemOpen, setRedeemOpen] = useState(() => isOpenNow(DEFAULT_REDEEM_CFG))
+  const redeemOpen = useRedeemOpen(redeemCfg) // ล็อกเวลา: ปุ่มเปลี่ยนพอดีเวลาเอง (master switch อ่านจาก redeemCfg.open แยกต่างหาก)
 
   useEffect(() => {
     fetchRewards()
-    fetchMyTransactions()
-    fetchRedeemCfg()
+    loadMyTransactions({ notifyApproved: true })
   }, [])
 
-  // เช็คเวลาเปิดแลกใหม่ทุก 30 วิ (และทุกครั้งที่ cfg เปลี่ยน) ให้ปุ่มเปิด/ปิดเองตามเวลา
+  // ฟัง settings/redeem แบบ realtime — แอดมินแก้เวลา/กด "เปิด-ปิดการแลกทันที" แล้วปุ่มบนมือถือที่เปิดค้างอยู่เปลี่ยนตามเอง ไม่ต้องรีเฟรช
+  // (เดิม getDoc ครั้งเดียวตอนเปิดหน้า; ตอนนี้อ่าน 1 ครั้งตอนเปิด + 1 ครั้งต่อทุกครั้งที่แอดมินบันทึก)
   useEffect(() => {
-    const tick = () => setRedeemOpen(isOpenNow(redeemCfg))
-    tick()
-    const id = setInterval(tick, 30000)
-    return () => clearInterval(id)
-  }, [redeemCfg])
+    return onSnapshot(
+      doc(db, 'settings', 'redeem'),
+      (snap) => setRedeemCfg({ ...DEFAULT_REDEEM_CFG, ...snap.data() }), // เอกสารไม่มี → data() = undefined → ใช้ค่า default
+      () => { /* อ่านไม่ได้ชั่วคราว (เน็ตหลุด/โควตา) → คงค่าเดิมไว้ */ }
+    )
+  }, [])
 
-  const fetchRedeemCfg = async () => {
-    try {
-      const snap = await getDoc(doc(db, 'settings', 'redeem'))
-      if (snap.exists()) setRedeemCfg(c => ({ ...c, ...snap.data() }))
-    } catch { /* ใช้ค่า default */ }
-  }
+  // แต้มเปลี่ยน (admin เพิ่ม/หัก หรือเราแลกเอง — profile อัปเดตสดจาก AuthContext) → โหลดรายการของเราใหม่
+  // ให้ popup "แต้มที่ได้รับเดือนนี้" และสถานะรางวัลที่รออนุมัติตรงกับข้อมูลจริง (รอบแรกตอนเปิดหน้าโหลดไปแล้วด้านบน จึงข้าม)
+  const lastPoints = useRef(profile?.points)
+  useEffect(() => {
+    if (lastPoints.current === profile?.points) return
+    lastPoints.current = profile?.points
+    loadMyTransactions({ notifyApproved: false })
+  }, [profile?.points])
 
-  // โหลดรายการของพนักงานครั้งเดียว เพื่อใช้ทั้ง 1) ล็อกรางวัลที่รออนุมัติ 2) แต้มที่ได้รับเดือนนี้ 3) แจ้งเตือนอนุมัติแล้ว
-  const fetchMyTransactions = async () => {
+  // ดึงรายการของพนักงานคนนี้ "ครั้งเดียว" แล้วใช้ทำทั้ง 1) ล็อกรางวัลที่รออนุมัติ 2) popup "แต้มที่ได้รับเดือนนี้" 3) popup "อนุมัติแล้ว!"
+  // (เดิมยิงคิวรีเดียวกันสองรอบทุกครั้งที่เปิดหน้าหลัก — กินโควตาอ่านฟรีรายวันของ Firestore เป็นสองเท่า)
+  const loadMyTransactions = async ({ notifyApproved }) => {
     const snap = await getDocs(query(collection(db, 'transactions'), where('employeeId', '==', user.email)))
     const rows = snap.docs.map(d => ({ id: d.id, ...d.data() }))
 
     setPendingRewardIds(new Set(rows.filter(isPendingRedemption).map(t => t.rewardId)))
 
+    // แต้มที่ HR เพิ่มให้ในเดือนนี้ (pointsUsed < 0 = ได้รับ) — ไม่รวมแถวที่นำเข้าจากระบบเก่า (imported: ยอดยกมา ไม่ใช่แต้มที่เพิ่งได้รับ)
     const now = new Date()
     const toDate = (t) => t.createdAt?.toDate?.() ?? (t.createdAt instanceof Date ? t.createdAt : null)
-    const list = rows
+    setReceived(rows
       .filter(t => {
         const dt = toDate(t)
-        return dt && dt.getFullYear() === now.getFullYear() && dt.getMonth() === now.getMonth() && (t.pointsUsed ?? 0) < 0
+        return dt && dt.getFullYear() === now.getFullYear() && dt.getMonth() === now.getMonth() && (t.pointsUsed ?? 0) < 0 && !t.imported
       })
       .map(t => ({ id: t.id, date: toDate(t), points: -(t.pointsUsed ?? 0), note: t.rewardName }))
-      .sort((a, b) => b.date - a.date)
-    setReceived(list)
+      .sort((a, b) => b.date - a.date))
 
-    // แจ้งเตือนรางวัลที่ admin อนุมัติแล้ว (ที่ยังไม่เคยแจ้ง) — จำด้วย localStorage
+    // แจ้งเตือนรางวัลที่ admin อนุมัติแล้ว (ที่ยังไม่เคยแจ้ง) — จำด้วย localStorage; เช็คเฉพาะตอนเปิดหน้า
+    if (!notifyApproved) return
     const approved = rows.filter(t => t.rewardId && t.approval === 'อนุมัติแล้ว')
     const key = `approvedSeen_${user.email}`
     let seen = []
@@ -142,13 +176,6 @@ export default function Dashboard() {
   const closeRedeemSuccess = () => {
     setRedeemSuccessClosing(true)
     setTimeout(() => { setRedeemSuccess(null); setRedeemSuccessClosing(false) }, 280)
-  }
-
-  const goToHistory = () => {
-    const previewEmployee = typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('preview') === 'employee'
-    setRedeemSuccess(null)
-    setRedeemSuccessClosing(false)
-    navigate(previewEmployee ? '/history?preview=employee' : '/history')
   }
 
   // ปิดกล่องยืนยันการแลกพร้อมอนิเมชัน slide up out
@@ -208,44 +235,9 @@ export default function Dashboard() {
         proofUrl = await uploadToCloudinary(proofFile)
       }
 
-      // จองที่อยู่ + ID ของเอกสารประวัติไว้ก่อน (ยังไม่เขียน) เพื่อใช้ tx.set ในก้อนเดียวกัน
-      const txRef = doc(collection(db, 'transactions'))
-      let newPoints
-      await runTransaction(db, async (tx) => {
-        const empRef = doc(db, 'employees', user.email)
-        const rwRef  = doc(db, 'rewards', reward.id)
-        const empSnap = await tx.get(empRef)
-        const rwSnap  = await tx.get(rwRef)
-
-        if (!empSnap.exists()) throw new Error('ไม่พบข้อมูลพนักงาน')
-        if (!rwSnap.exists())  throw new Error('ไม่พบรางวัล')
-
-        const pts       = empSnap.data().points
-        const stock     = rwSnap.data().stock
-        const unlimited = rwSnap.data().unlimited
-
-        if (pts < reward.pointCost)        throw new Error('แต้มไม่พอ')
-        if (!unlimited && stock < 1)       throw new Error('ของหมดแล้ว')
-
-        newPoints = pts - reward.pointCost
-        tx.update(empRef, { points: newPoints })
-        // รางวัลไม่จำกัด ไม่ต้องหักสต็อก
-        if (!unlimited) tx.update(rwRef, { stock: stock - 1 })
-
-        // บันทึกประวัติในก้อนเดียวกัน → atomic กับการหักแต้ม/สต็อก
-        // (createdAt ใช้ new Date เพราะ serverTimestamp ใช้ใน transaction ไม่ได้)
-        tx.set(txRef, {
-          employeeId:   user.email,
-          employeeName: profile.name,
-          rewardId:     reward.id,
-          rewardName:   reward.name,
-          pointsUsed:   reward.pointCost,
-          createdAt:    new Date(),
-          status:       'สำเร็จ',
-          approval:     'รออนุมัติ',
-          ...(proofUrl ? { proofUrl } : {}),
-        })
-      })
+      // หัก "แต้ม + สต็อก + สร้างประวัติ" ใน transaction เดียว (atomic) — ดู pointsDb.js
+      // ราคาที่หักใช้ค่าล่าสุดในฐานข้อมูล: ถ้าแอดมินเพิ่งแก้ราคาระหว่างที่หน้านี้เปิดค้าง จะไม่หัก (error.code = 'PRICE_CHANGED')
+      const { newPoints } = await redeemReward(db, { email: user.email, name: profile.name, reward, proofUrl })
 
       // อัปเดตแต้มและล็อกการ์ดรางวัลนี้เป็น "รออนุมัติอยู่" ทันที ไม่ต้อง refresh
       patchProfile({ points: newPoints })
@@ -271,6 +263,12 @@ export default function Dashboard() {
         setErrMsg('')
         setSoldOut(true)
         fetchRewards() // รีเฟรชสต็อกให้ปุ่มกลายเป็น "หมดแล้ว"
+      } else if (e.code === 'PRICE_CHANGED') {
+        // แอดมินเพิ่งแก้ราคา → ปิดกล่องยืนยัน แจ้งที่หน้าหลัก แล้วโหลดรางวัลใหม่ให้เห็นราคาล่าสุดก่อนกดแลกอีกครั้ง
+        setRedeeming(null)
+        setProofFile(null)
+        setErrMsg(e.message)
+        fetchRewards()
       } else {
         setErrMsg(e.message)
       }
@@ -392,7 +390,7 @@ export default function Dashboard() {
             <img src="/iconcheck.png" alt="" style={{ width: 112, height: 112, objectFit: 'contain', display: 'block', margin: '0 auto 8px' }} />
             <div style={{ fontSize: 20, fontWeight: 700, color: 'var(--primary-dark)', marginBottom: 4 }}>แลกรางวัลสำเร็จ! 🎉</div>
             <div style={{ fontSize: 13, color: 'var(--text-muted)', marginBottom: 16 }}>
-              ส่งคำขอเรียบร้อยแล้ว รอ HR อนุมัติ
+              {`แลก "${redeemSuccess.rewardName}" สำเร็จ! ส่งคำขอแล้ว รอ HR อนุมัติ`}
             </div>
 
             <div style={{ background: 'var(--bg)', border: '1.5px solid var(--border)', borderRadius: 'var(--radius-sm)', padding: '12px 14px', marginBottom: 18, textAlign: 'left', display: 'flex', flexDirection: 'column', gap: 8, fontSize: 13 }}>
@@ -411,14 +409,7 @@ export default function Dashboard() {
             </div>
 
             <div style={{ display: 'flex', gap: 10 }}>
-              <button
-                type="button"
-                className="btn-primary"
-                style={{ flex: 1, padding: '10px 8px', background: 'var(--surface)', color: 'var(--primary-dark)' }}
-                onClick={goToHistory}
-              >
-                ดูประวัติการแลก
-              </button>
+              <SafeHistoryButton onBeforeNavigate={() => { setRedeemSuccess(null); setRedeemSuccessClosing(false) }} />
               <button
                 type="button"
                 className="btn-primary"
