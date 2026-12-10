@@ -2,6 +2,15 @@ import { useState, useEffect, Fragment } from 'react'
 import { collection, query, orderBy, getDocs, doc, runTransaction, addDoc } from 'firebase/firestore'
 import { db } from '../firebase'
 import { useAuth } from '../context/AuthContext'
+import {
+  APPROVAL_STATUS,
+  isRejectedTx,
+  getTxDisplayStatus,
+  getTxStatusBadgeClass,
+  calcSpentPoints,
+  calcNetPoints,
+  formatThaiDateTime,
+} from '../utils/transactions'
 
 export default function AdminHistory() {
   const { profile, user } = useAuth()
@@ -80,17 +89,32 @@ export default function AdminHistory() {
     setSaving(true)
     try {
       const newEffect = Number(editEffect)
-      const oldEffect = -(editTx.pointsUsed ?? 0)
-      const delta = newEffect - oldEffect
-      await runTransaction(db, async (tx) => {
+      const outcome = await runTransaction(db, async (tx) => {
         const txRef = doc(db, 'transactions', editTx.id)
+        const txSnap = await tx.get(txRef)
+        if (!txSnap.exists()) throw new Error('ไม่พบรายการนี้แล้ว')
+        const live = txSnap.data()
+        const liveRejected = isRejectedTx(live)
+        const liveOldEffect = -(live.pointsUsed ?? 0)
+        const liveDelta = liveRejected ? 0 : newEffect - liveOldEffect
+
         let empSnap = null
-        const empRef = editTx.employeeId ? doc(db, 'employees', editTx.employeeId) : null
-        if (empRef) empSnap = await tx.get(empRef)
+        const empRef = live.employeeId ? doc(db, 'employees', live.employeeId) : null
+        if (empRef && !liveRejected) empSnap = await tx.get(empRef)
+
+        // รายการที่ปฏิเสธไปแล้วคืนแต้มครบแล้ว → ห้ามแก้แต้ม/ห้ามกระทบยอดพนักงาน
+        if (liveRejected) {
+          tx.update(txRef, {
+            note: editNote,
+            rewardName: editReward,
+            editedAt: new Date(),
+          })
+          return { liveRejected: true, liveOldEffect, liveDelta: 0 }
+        }
 
         // ปรับยอดสะสมของพนักงานตามส่วนต่าง
-        if (empRef && empSnap?.exists() && delta !== 0) {
-          const newPts = Math.max(0, (empSnap.data().points ?? 0) + delta)
+        if (empRef && empSnap?.exists() && liveDelta !== 0) {
+          const newPts = Math.max(0, (empSnap.data().points ?? 0) + liveDelta)
           tx.update(empRef, { points: newPts })
         }
         tx.update(txRef, {
@@ -99,12 +123,16 @@ export default function AdminHistory() {
           rewardName: editReward,
           editedAt: new Date(),
         })
+        return { liveRejected: false, liveOldEffect, liveDelta }
       })
       const rewardChanged = (editTx.rewardName ?? '') !== editReward
+      const pointDetail = outcome.liveRejected
+        ? 'รายการปฏิเสธแล้ว (ไม่เปลี่ยนแต้ม)'
+        : `แต้ม ${outcome.liveOldEffect.toLocaleString()} → ${newEffect.toLocaleString()}` +
+          (outcome.liveDelta !== 0 ? ` (ปรับยอดพนักงาน ${outcome.liveDelta > 0 ? '+' : ''}${outcome.liveDelta.toLocaleString()})` : '')
       await writeLog('แก้ไข', { ...editTx, rewardName: editReward },
         (rewardChanged ? `รางวัล "${editTx.rewardName ?? '-'}" → "${editReward}" · ` : '') +
-        `แต้ม ${oldEffect.toLocaleString()} → ${newEffect.toLocaleString()}` +
-        (delta !== 0 ? ` (ปรับยอดพนักงาน ${delta > 0 ? '+' : ''}${delta.toLocaleString()})` : '') +
+        pointDetail +
         (editNote ? ` · โน้ต: ${editNote}` : ''))
       setEditTx(null)
       setMsg('แก้ไขรายการเรียบร้อย!')
@@ -119,36 +147,51 @@ export default function AdminHistory() {
   }
 
   const deleteTx = async (t) => {
+    const rejected = isRejectedTx(t)
     const refund = t.pointsUsed ?? 0
-    const confirmMsg =
-      `ลบรายการนี้?\n${t.employeeName} · ${t.rewardName}\n` +
-      (refund > 0 ? `• คืนแต้ม ${refund.toLocaleString()} ให้พนักงาน\n`
-        : refund < 0 ? `• หักแต้ม ${Math.abs(refund).toLocaleString()} จากพนักงาน\n` : '') +
-      (t.rewardId ? '• คืนสต็อกรางวัล +1' : '')
+    const confirmMsg = rejected
+      ? `ลบประวัตินี้?\n${t.employeeName} · ${t.rewardName}\n• รายการนี้ถูกปฏิเสธและคืนแต้มไปแล้ว (จะลบเฉพาะประวัติ ไม่คืนแต้ม/สต็อกซ้ำ)`
+      : `ลบรายการนี้?\n${t.employeeName} · ${t.rewardName}\n` +
+        (refund > 0 ? `• คืนแต้ม ${refund.toLocaleString()} ให้พนักงาน\n`
+          : refund < 0 ? `• หักแต้ม ${Math.abs(refund).toLocaleString()} จากพนักงาน\n` : '') +
+        (t.rewardId ? '• คืนสต็อกรางวัล +1 (หากจำกัดจำนวน)' : '')
     if (!window.confirm(confirmMsg)) return
     try {
-      await runTransaction(db, async (tx) => {
+      const outcome = await runTransaction(db, async (tx) => {
         const txRef = doc(db, 'transactions', t.id)
-        const empRef = t.employeeId ? doc(db, 'employees', t.employeeId) : null
-        const rwRef = t.rewardId ? doc(db, 'rewards', t.rewardId) : null
-        const empSnap = empRef ? await tx.get(empRef) : null
-        const rwSnap = rwRef ? await tx.get(rwRef) : null
+        const txSnap = await tx.get(txRef)
+        if (!txSnap.exists()) throw new Error('รายการนี้ถูกลบไปแล้ว')
+        const live = txSnap.data()
+        const liveRejected = isRejectedTx(live)
+        const liveRefund = live.pointsUsed ?? 0
 
-        // คืนแต้มให้พนักงาน (ย้อนผลของรายการ)
-        if (empRef && empSnap?.exists() && refund !== 0) {
-          tx.update(empRef, { points: Math.max(0, (empSnap.data().points ?? 0) + refund) })
-        }
-        // คืนสต็อกรางวัล
-        if (rwRef && rwSnap?.exists()) {
-          tx.update(rwRef, { stock: (rwSnap.data().stock ?? 0) + 1 })
+        const empRef = live.employeeId ? doc(db, 'employees', live.employeeId) : null
+        const rwRef = live.rewardId ? doc(db, 'rewards', live.rewardId) : null
+        const empSnap = (!liveRejected && empRef) ? await tx.get(empRef) : null
+        const rwSnap = (!liveRejected && rwRef) ? await tx.get(rwRef) : null
+
+        let stockRestored = false
+        if (!liveRejected) {
+          // คืนแต้มให้พนักงาน (ย้อนผลของรายการ)
+          if (empRef && empSnap?.exists() && liveRefund !== 0) {
+            tx.update(empRef, { points: Math.max(0, (empSnap.data().points ?? 0) + liveRefund) })
+          }
+          // คืนสต็อกรางวัล (ข้ามรางวัลแบบไม่จำกัด)
+          if (rwRef && rwSnap?.exists() && !rwSnap.data().unlimited) {
+            tx.update(rwRef, { stock: (rwSnap.data().stock ?? 0) + 1 })
+            stockRestored = true
+          }
         }
         tx.delete(txRef)
+        return { liveRejected, liveRefund, stockRestored }
       })
-      await writeLog('ลบ', t,
-        'ลบรายการ' +
-        (refund > 0 ? ` · คืนแต้ม ${refund.toLocaleString()}` : refund < 0 ? ` · หักแต้ม ${Math.abs(refund).toLocaleString()}` : '') +
-        (t.rewardId ? ' · คืนสต็อก +1' : ''))
-      setMsg('ลบรายการและคืนแต้มเรียบร้อย!')
+      const logDetail = outcome.liveRejected
+        ? 'ลบเฉพาะประวัติ (รายการปฏิเสธแล้ว ไม่คืนแต้ม/สต็อกซ้ำ)'
+        : 'ลบรายการ' +
+          (outcome.liveRefund > 0 ? ` · คืนแต้ม ${outcome.liveRefund.toLocaleString()}` : outcome.liveRefund < 0 ? ` · หักแต้ม ${Math.abs(outcome.liveRefund).toLocaleString()}` : '') +
+          (outcome.stockRestored ? ' · คืนสต็อก +1' : '')
+      await writeLog('ลบ', t, logDetail)
+      setMsg(outcome.liveRejected ? 'ลบประวัติรายการที่ปฏิเสธแล้ว (ไม่คืนแต้มซ้ำ)' : 'ลบรายการและคืนแต้มเรียบร้อย!')
       setTimeout(() => setMsg(''), 3000)
       fetchTx()
       fetchLogs()
@@ -181,7 +224,7 @@ export default function AdminHistory() {
           pointsUsed: pts,            // บวก = ใช้แต้ม (หักจากพนักงาน)
           createdAt: new Date(),
           status: 'สำเร็จ',
-          approval: 'อนุมัติแล้ว',     // admin เพิ่มเอง = อนุมัติเลย
+          approval: APPROVAL_STATUS.APPROVED, // admin เพิ่มเอง = อนุมัติเลย
           addedByAdmin: true,
         })
       })
@@ -204,8 +247,9 @@ export default function AdminHistory() {
     t.rewardName?.toLowerCase().includes(search.toLowerCase())
   )
 
-  const totalPts = filtered.reduce((s, t) => s + (t.pointsUsed ?? 0), 0)
-  const delta = Number(editEffect) - (-(editTx?.pointsUsed ?? 0))
+  const totalPts = calcNetPoints(filtered)
+  const editIsRejected = isRejectedTx(editTx)
+  const delta = editIsRejected ? 0 : Number(editEffect) - (-(editTx?.pointsUsed ?? 0))
 
   // แยกประวัติเป็นกลุ่มตามพนักงานแต่ละคน (เรียงชื่อ ก-ฮ, รายการในกลุ่มยังเรียงล่าสุดก่อนตามเดิม)
   const grouped = Object.values(
@@ -218,16 +262,29 @@ export default function AdminHistory() {
   )
     .map(g => ({
       ...g,
-      subtotal: g.list.reduce((s, t) => s + (t.pointsUsed ?? 0), 0),
-      // แต้มที่ใช้ไปจากการแลกรางวัลจริง (มี rewardId) + รายการที่ admin บันทึกแทนให้ (addedByAdmin) ไม่รวมยอดที่ admin ปรับแต้มธรรมดา — ตรงกับ "แต้มที่ใช้ไป" ในหน้าประวัติของพนักงาน
-      spent: g.list.filter(t => t.rewardId || t.addedByAdmin).reduce((s, t) => s + (t.pointsUsed ?? 0), 0),
+      subtotal: calcNetPoints(g.list),
+      // แต้มที่ใช้ไปจากการแลกรางวัลจริง (มี rewardId) + รายการที่ admin บันทึกแทนให้ (addedByAdmin) ไม่รวมรายการที่ปฏิเสธและไม่รวมปรับแต้มธรรมดา — ตรงกับ "แต้มที่ใช้ไป" ในหน้าประวัติของพนักงาน
+      spent: calcSpentPoints(g.list),
     }))
     .sort((a, b) => a.employeeName.localeCompare(b.employeeName, 'th'))
 
   return (
     <>
 
-      {msg && <div style={{ background: '#D1FAE5', color: '#065F46', padding: '12px 18px', borderRadius: 'var(--radius-sm)', marginBottom: 16, fontWeight: 700 }}>✅ {msg}</div>}
+      {msg && (
+        <div
+          style={{
+            background: msg.startsWith('เกิดข้อผิดพลาด') || msg.startsWith('⚠️') ? '#FEE2E2' : '#D1FAE5',
+            color: msg.startsWith('เกิดข้อผิดพลาด') || msg.startsWith('⚠️') ? '#991B1B' : '#065F46',
+            padding: '12px 18px',
+            borderRadius: 'var(--radius-sm)',
+            marginBottom: 16,
+            fontWeight: 700,
+          }}
+        >
+          {msg.startsWith('เกิดข้อผิดพลาด') || msg.startsWith('⚠️') ? '⚠️' : '✅'} {msg}
+        </div>
+      )}
 
       <div style={{ display: 'flex', gap: 12, alignItems: 'center', marginBottom: 20, flexWrap: 'wrap' }}>
         <input className="input" style={{ maxWidth: 300 }} placeholder="🔍 ค้นหาชื่อ / รางวัล..." value={search} onChange={e => setSearch(e.target.value)} />
@@ -245,7 +302,7 @@ export default function AdminHistory() {
       {/* Audit log */}
       {showLogs && (
         <div className="card" style={{ marginBottom: 20, padding: 0, overflow: 'hidden' }}>
-          <div style={{ padding: '12px 18px', borderBottom: '2px solid var(--border)', fontWeight: 800, fontSize: 14 }}>📋 บันทึกการแก้ไข / ลบรายการ</div>
+          <div style={{ padding: '12px 18px', borderBottom: '2px solid var(--border)', fontWeight: 800, fontSize: 14 }}>📋 บันทึกการแก้ไข / อนุมัติ / ลบรายการ</div>
           {logs.length === 0 ? (
             <div style={{ padding: 24, textAlign: 'center', color: 'var(--text-muted)', fontSize: 13 }}>ยังไม่มีบันทึก</div>
           ) : (
@@ -253,7 +310,11 @@ export default function AdminHistory() {
               {logs.map(l => {
                 const isReset = l.action === 'reset_points'
                 const actionLabel = isReset ? 'รีเซ็ตแต้ม' : l.action
-                const badgeClass = (l.action === 'ลบ' || isReset) ? 'badge-danger' : 'badge-warn'
+                const badgeClass = l.action === 'อนุมัติ'
+                  ? 'badge-success'
+                  : (l.action === 'ลบ' || l.action === 'ปฏิเสธ' || isReset)
+                    ? 'badge-danger'
+                    : 'badge-warn'
                 const title = isReset
                   ? '♻️ รีเซ็ตแต้มทั้งระบบ'
                   : `${l.employeeName} · 🎁 ${l.rewardName}`
@@ -284,7 +345,7 @@ export default function AdminHistory() {
               <tr>
                 <th>รางวัล / รายละเอียด</th>
                 <th style={{ textAlign: 'right' }}>เพิ่ม/ลดแต้ม</th>
-                <th>วันที่</th>
+                <th>วันที่ / เวลา</th>
                 <th style={{ textAlign: 'center' }}>สถานะ</th>
                 <th style={{ textAlign: 'center' }}>จัดการ</th>
               </tr>
@@ -314,23 +375,34 @@ export default function AdminHistory() {
                       </div>
                     </td>
                   </tr>
-                  {isOpen && g.list.map(t => (
-                    <tr key={t.id}>
+                  {isOpen && g.list.map(t => {
+                    const rejected = isRejectedTx(t)
+                    return (
+                    <tr key={t.id} style={rejected ? { opacity: 0.78 } : undefined}>
                       <td style={{ fontSize: 13 }}>
                         🎁 {t.rewardId
                           ? `แลกแต้ม ${t.rewardName}`
                           : (t.rewardName === 'ปรับแต้มโดย Admin' ? 'เพิ่มแต้มโดย Admin' : t.rewardName)}
                         {t.note && <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2 }}>📝 {t.note}</div>}
                       </td>
-                      <td style={{ textAlign: 'right', fontWeight: 800, color: 'var(--primary-dark)' }}>
-                        {t.pointsUsed > 0 ? `-${t.pointsUsed?.toLocaleString()}` : `+${Math.abs(t.pointsUsed ?? 0).toLocaleString()}`}
+                      <td style={{ textAlign: 'right', fontWeight: 800, color: rejected ? 'var(--text-muted)' : 'var(--primary-dark)' }}>
+                        {rejected ? (
+                          <>
+                            <span style={{ textDecoration: 'line-through' }}>
+                              -{t.pointsUsed?.toLocaleString()}
+                            </span>
+                            <div style={{ fontSize: 10, fontWeight: 600 }}>คืนแต้มแล้ว</div>
+                          </>
+                        ) : (
+                          t.pointsUsed > 0 ? `-${t.pointsUsed?.toLocaleString()}` : `+${Math.abs(t.pointsUsed ?? 0).toLocaleString()}`
+                        )}
                       </td>
                       <td style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                        {t.createdAt?.toDate?.()?.toLocaleDateString('th-TH', { year: 'numeric', month: 'short', day: 'numeric' }) ?? '-'}
+                        {formatThaiDateTime(t.createdAt)}
                       </td>
                       <td style={{ textAlign: 'center' }}>
-                        <span className={`badge ${t.status === 'สำเร็จ' ? 'badge-success' : t.status === 'เพิ่มแต้ม' ? 'badge-warn' : 'badge-success'}`}>
-                          {t.status}
+                        <span className={`badge ${getTxStatusBadgeClass(t)}`}>
+                          {getTxDisplayStatus(t)}
                         </span>
                       </td>
                       <td style={{ textAlign: 'center' }}>
@@ -340,7 +412,8 @@ export default function AdminHistory() {
                         </div>
                       </td>
                     </tr>
-                  ))}
+                    )
+                  })}
                 </Fragment>
                 )
               })}
@@ -360,7 +433,20 @@ export default function AdminHistory() {
             <input className="input" value={editReward} onChange={e => setEditReward(e.target.value)} style={{ marginBottom: 12 }} placeholder="เช่น บัตรกำนัล 200 บาท" />
 
             <label style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-muted)', display: 'block', marginBottom: 6 }}>แต้ม (+ เพิ่มให้พนักงาน / - หักจากพนักงาน)</label>
-            <input className="input" type="number" value={editEffect} onChange={e => setEditEffect(e.target.value)} style={{ marginBottom: 12 }} placeholder="เช่น 100 หรือ -50" />
+            <input
+              className="input"
+              type="number"
+              value={editEffect}
+              onChange={e => setEditEffect(e.target.value)}
+              disabled={editIsRejected}
+              style={{ marginBottom: editIsRejected ? 8 : 12, ...(editIsRejected ? { opacity: 0.65, cursor: 'not-allowed' } : {}) }}
+              placeholder="เช่น 100 หรือ -50"
+            />
+            {editIsRejected && (
+              <div style={{ background: '#FEF3C7', color: '#92400E', padding: '8px 12px', borderRadius: 'var(--radius-sm)', marginBottom: 12, fontSize: 12, fontWeight: 600 }}>
+                🔒 รายการนี้ถูกปฏิเสธและคืนแต้มไปแล้ว ไม่สามารถแก้ไขแต้มได้ (แก้ได้เฉพาะชื่อรายการและรายละเอียด)
+              </div>
+            )}
 
             <label style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-muted)', display: 'block', marginBottom: 6 }}>รายละเอียด</label>
             <input className="input" value={editNote} onChange={e => setEditNote(e.target.value)} style={{ marginBottom: 16 }} placeholder="เช่น แก้ไขยอดผิด / โบนัสพิเศษ" />

@@ -143,6 +143,7 @@
 .reward-doodle[data-state='soldout'] .reward-doodle__media img { opacity: .58; }
 .reward-doodle[data-state='soldout'] .reward-doodle__cost { opacity: .65; }
 .reward-doodle[data-state='scheduled'] .reward-doodle__redeem { background: #fff4e8; border-color: #eddbbf; color: #8a643e; font-size: 11px; gap: 4px; }
+.reward-doodle[data-state='pending'] .reward-doodle__redeem { background: #fff4e8; border-color: #eddbbf; color: #8a643e; }
 .reward-doodle[data-state='insufficient'] .reward-doodle__redeem { background: #fff5ee; border-color: #e9c4ac; color: #8c5738; }
 
 @media (max-width: 365px) {

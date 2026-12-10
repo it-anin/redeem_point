@@ -2,6 +2,13 @@ import { useState, useEffect } from 'react'
 import { collection, query, where, getDocs } from 'firebase/firestore'
 import { db } from '../firebase'
 import { useAuth } from '../context/AuthContext'
+import {
+  isRejectedTx,
+  getTxDisplayStatus,
+  getTxStatusBadgeClass,
+  calcSpentPoints,
+  formatThaiDateTime,
+} from '../utils/transactions'
 
 export default function History() {
   const { user } = useAuth()
@@ -27,7 +34,8 @@ export default function History() {
 
   // การแลกรางวัลเอง (มี rewardId) + รายการที่ admin บันทึกแทนให้ (addedByAdmin) — ไม่รวมแค่ admin ปรับแต้ม
   const redeemed = transactions.filter(t => t.rewardId || t.addedByAdmin)
-  const totalSpent = redeemed.reduce((sum, t) => sum + (t.pointsUsed ?? 0), 0)
+  // ไม่นับรายการที่ถูกปฏิเสธ (คืนแต้มแล้ว) รวมในแต้มที่ใช้ไป
+  const totalSpent = calcSpentPoints(redeemed)
 
   return (
     <>
@@ -59,25 +67,33 @@ export default function History() {
         </div>
       ) : (
         <div className="hist-list">
-          {redeemed.map(t => (
-            <div key={t.id} className="hist-item">
-              <div className="hist-icon">🎁</div>
-              <div className="hist-info">
-                <div className="hist-name">{t.rewardName}</div>
-                <div className="hist-date">
-                  {t.createdAt?.toDate?.()?.toLocaleDateString('th-TH', {
-                    year: 'numeric', month: 'long', day: 'numeric'
-                  }) ?? '-'}
+          {redeemed.map(t => {
+            const rejected = isRejectedTx(t)
+            return (
+              <div key={t.id} className="hist-item" style={rejected ? { opacity: 0.78 } : undefined}>
+                <div className="hist-icon">🎁</div>
+                <div className="hist-info">
+                  <div className="hist-name">{t.rewardName}</div>
+                  <div className="hist-date">
+                    {formatThaiDateTime(t.createdAt, { month: 'long' })}
+                  </div>
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 4 }}>
+                  {rejected ? (
+                    <>
+                      <div className="hist-pts" style={{ color: 'var(--text-muted)', textDecoration: 'line-through' }}>
+                        -{t.pointsUsed?.toLocaleString()}
+                      </div>
+                      <div style={{ fontSize: 10, color: 'var(--text-muted)', fontWeight: 600 }}>คืนแต้มแล้ว</div>
+                    </>
+                  ) : (
+                    <div className="hist-pts neg">-{t.pointsUsed?.toLocaleString()}</div>
+                  )}
+                  <span className={`badge ${getTxStatusBadgeClass(t)}`}>{getTxDisplayStatus(t)}</span>
                 </div>
               </div>
-              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 4 }}>
-                <div className="hist-pts neg">-{t.pointsUsed?.toLocaleString()}</div>
-                {t.approval
-                  ? <span className={`badge ${t.approval === 'อนุมัติแล้ว' ? 'badge-success' : t.approval === 'ปฏิเสธ' ? 'badge-danger' : 'badge-warn'}`}>{t.approval}</span>
-                  : <span className="badge badge-success">{t.status}</span>}
-              </div>
-            </div>
-          ))}
+            )
+          })}
         </div>
       )}
     </>

@@ -1,16 +1,40 @@
-import { useState, useEffect } from 'react'
-import { collection, getDocs, doc, updateDoc, runTransaction } from 'firebase/firestore'
+import { useState, useEffect, useRef } from 'react'
+import { collection, getDocs, doc, runTransaction, addDoc } from 'firebase/firestore'
 import { db } from '../firebase'
+import { useAuth } from '../context/AuthContext'
+import { APPROVAL_STATUS, formatThaiDateTime } from '../utils/transactions'
 
-const STATUS = { PENDING: 'รออนุมัติ', APPROVED: 'อนุมัติแล้ว', REJECTED: 'ปฏิเสธ' }
+const STATUS = APPROVAL_STATUS
 
 export default function AdminApprovals() {
+  const { profile, user } = useAuth()
   const [items, setItems] = useState([])
   const [loading, setLoading] = useState(true)
   const [filter, setFilter] = useState(STATUS.PENDING)
-  const [msg, setMsg] = useState('')
+  const [msg, setMsg] = useState({ type: '', text: '' })
+  const [busyId, setBusyId] = useState(null)
+  const busyRef = useRef(false)
 
   useEffect(() => { fetchItems() }, [])
+
+  const showNotice = (type, text) => {
+    setMsg({ type, text })
+    setTimeout(() => setMsg(curr => (curr.text === text ? { type: '', text: '' } : curr)), 4000)
+  }
+
+  const writeLog = async (action, t, detail) => {
+    try {
+      await addDoc(collection(db, 'auditLogs'), {
+        action,
+        txId: t.id,
+        employeeName: t.employeeName ?? '',
+        rewardName: t.rewardName ?? '',
+        detail,
+        by: profile?.name || profile?.email || user?.email || 'admin',
+        at: new Date(),
+      })
+    } catch { /* ไม่ให้ log ที่พลาดมาขัดการทำงานหลัก */ }
+  }
 
   const fetchItems = async () => {
     const snap = await getDocs(collection(db, 'transactions'))
@@ -25,34 +49,78 @@ export default function AdminApprovals() {
   }
 
   const approve = async (t) => {
-    await updateDoc(doc(db, 'transactions', t.id), { approval: STATUS.APPROVED })
-    setMsg(`อนุมัติ "${t.rewardName}" ของ ${t.employeeName} แล้ว`)
-    setTimeout(() => setMsg(''), 3000)
-    fetchItems()
-  }
-
-  const reject = async (t) => {
-    if (!window.confirm(`ปฏิเสธการแลก "${t.rewardName}" ของ ${t.employeeName}?\nจะคืนแต้ม ${t.pointsUsed?.toLocaleString()} และคืนสต็อก +1`)) return
+    if (busyRef.current) return
+    if (!window.confirm(`ยืนยันอนุมัติการแลก "${t.rewardName}" ของ ${t.employeeName}?`)) return
+    busyRef.current = true
+    setBusyId(t.id)
     try {
       await runTransaction(db, async (tx) => {
         const txRef = doc(db, 'transactions', t.id)
-        const empRef = t.employeeId ? doc(db, 'employees', t.employeeId) : null
-        const rwRef = t.rewardId ? doc(db, 'rewards', t.rewardId) : null
+        const txSnap = await tx.get(txRef)
+        if (!txSnap.exists()) throw new Error('ไม่พบรายการนี้แล้ว')
+        const currentApproval = txSnap.data().approval ?? STATUS.PENDING
+        if (currentApproval !== STATUS.PENDING) {
+          throw new Error(`รายการนี้มีสถานะ "${currentApproval}" อยู่แล้ว`)
+        }
+        tx.update(txRef, { approval: STATUS.APPROVED })
+      })
+      await writeLog('อนุมัติ', t, `อนุมัติรายการแลก "${t.rewardName}" (${(t.pointsUsed ?? 0).toLocaleString()} แต้ม)`)
+      showNotice('success', `อนุมัติ "${t.rewardName}" ของ ${t.employeeName} แล้ว`)
+      await fetchItems()
+    } catch (e) {
+      showNotice('error', 'เกิดข้อผิดพลาด: ' + e.message)
+      await fetchItems()
+    } finally {
+      busyRef.current = false
+      setBusyId(null)
+    }
+  }
+
+  const reject = async (t) => {
+    if (busyRef.current) return
+    if (!window.confirm(`ปฏิเสธการแลก "${t.rewardName}" ของ ${t.employeeName}?\nจะคืนแต้ม ${(t.pointsUsed ?? 0).toLocaleString()} และคืนสต็อก +1 (หากจำกัดจำนวน)`)) return
+    busyRef.current = true
+    setBusyId(t.id)
+    try {
+      const outcome = await runTransaction(db, async (tx) => {
+        const txRef = doc(db, 'transactions', t.id)
+        const txSnap = await tx.get(txRef)
+        if (!txSnap.exists()) throw new Error('ไม่พบรายการนี้แล้ว')
+        const live = txSnap.data()
+        const currentApproval = live.approval ?? STATUS.PENDING
+        if (currentApproval !== STATUS.PENDING) {
+          throw new Error(`รายการนี้มีสถานะ "${currentApproval}" อยู่แล้ว`)
+        }
+        const empRef = live.employeeId ? doc(db, 'employees', live.employeeId) : null
+        const rwRef = live.rewardId ? doc(db, 'rewards', live.rewardId) : null
         const empSnap = empRef ? await tx.get(empRef) : null
         const rwSnap = rwRef ? await tx.get(rwRef) : null
-        if (empRef && empSnap?.exists()) {
-          tx.update(empRef, { points: Math.max(0, (empSnap.data().points ?? 0) + (t.pointsUsed ?? 0)) })
+        const refundPts = live.pointsUsed ?? 0
+        if (empRef && empSnap?.exists() && refundPts !== 0) {
+          tx.update(empRef, { points: Math.max(0, (empSnap.data().points ?? 0) + refundPts) })
         }
-        if (rwRef && rwSnap?.exists()) {
+        let stockRestored = false
+        if (rwRef && rwSnap?.exists() && !rwSnap.data().unlimited) {
           tx.update(rwRef, { stock: (rwSnap.data().stock ?? 0) + 1 })
+          stockRestored = true
         }
-        tx.update(txRef, { approval: STATUS.REJECTED })
+        tx.update(txRef, { approval: STATUS.REJECTED, status: STATUS.REJECTED })
+        return { refundPts, stockRestored }
       })
-      setMsg(`ปฏิเสธและคืนแต้มให้ ${t.employeeName} แล้ว`)
-      setTimeout(() => setMsg(''), 3000)
-      fetchItems()
+      await writeLog(
+        'ปฏิเสธ',
+        t,
+        `ปฏิเสธรายการแลก "${t.rewardName}" · คืนแต้ม ${outcome.refundPts.toLocaleString()}` +
+        (outcome.stockRestored ? ' · คืนสต็อก +1' : '')
+      )
+      showNotice('success', `ปฏิเสธและคืนแต้มให้ ${t.employeeName} แล้ว`)
+      await fetchItems()
     } catch (e) {
-      setMsg('เกิดข้อผิดพลาด: ' + e.message)
+      showNotice('error', 'เกิดข้อผิดพลาด: ' + e.message)
+      await fetchItems()
+    } finally {
+      busyRef.current = false
+      setBusyId(null)
     }
   }
 
@@ -65,7 +133,21 @@ export default function AdminApprovals() {
   return (
     <>
 
-      {msg && <div style={{ background: '#D1FAE5', color: '#065F46', padding: '12px 18px', borderRadius: 'var(--radius-sm)', marginBottom: 16, fontWeight: 700 }}>✅ {msg}</div>}
+      {msg.text && (
+        <div
+          role={msg.type === 'error' ? 'alert' : 'status'}
+          style={{
+            background: msg.type === 'error' ? '#FEE2E2' : '#D1FAE5',
+            color: msg.type === 'error' ? '#991B1B' : '#065F46',
+            padding: '12px 18px',
+            borderRadius: 'var(--radius-sm)',
+            marginBottom: 16,
+            fontWeight: 700,
+          }}
+        >
+          {msg.type === 'error' ? '⚠️' : '✅'} {msg.text}
+        </div>
+      )}
 
       {/* Filter */}
       <div style={{ display: 'flex', gap: 8, marginBottom: 20, flexWrap: 'wrap' }}>
@@ -96,7 +178,7 @@ export default function AdminApprovals() {
                 <th>พนักงาน</th>
                 <th>รางวัล</th>
                 <th style={{ textAlign: 'right' }}>แต้ม</th>
-                <th>วันที่</th>
+                <th>วันที่ / เวลา</th>
                 <th style={{ textAlign: 'center' }}>สถานะ</th>
                 <th style={{ textAlign: 'center' }}>จัดการ</th>
               </tr>
@@ -123,7 +205,7 @@ export default function AdminApprovals() {
                   </td>
                   <td style={{ textAlign: 'right', fontWeight: 800, color: 'var(--primary-dark)' }}>{t.pointsUsed?.toLocaleString()}</td>
                   <td style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                    {t.createdAt?.toDate?.()?.toLocaleDateString('th-TH', { year: 'numeric', month: 'short', day: 'numeric' }) ?? '-'}
+                    {formatThaiDateTime(t.createdAt)}
                   </td>
                   <td style={{ textAlign: 'center' }}>
                     <span className={`badge ${badgeClass(t.approval)}`}>{t.approval}</span>
@@ -131,8 +213,22 @@ export default function AdminApprovals() {
                   <td style={{ textAlign: 'center' }}>
                     {t.approval === STATUS.PENDING ? (
                       <div style={{ display: 'flex', gap: 6, justifyContent: 'center' }}>
-                        <button className="btn-primary" style={{ padding: '6px 12px', fontSize: 12 }} onClick={() => approve(t)}>✅ อนุมัติ</button>
-                        <button className="btn-danger" style={{ padding: '6px 12px', fontSize: 12 }} onClick={() => reject(t)}>↩️ ปฏิเสธ</button>
+                        <button
+                          className="btn-primary"
+                          style={{ padding: '6px 12px', fontSize: 12 }}
+                          disabled={busyId !== null}
+                          onClick={() => approve(t)}
+                        >
+                          {busyId === t.id ? 'กำลังบันทึก...' : '✅ อนุมัติ'}
+                        </button>
+                        <button
+                          className="btn-danger"
+                          style={{ padding: '6px 12px', fontSize: 12 }}
+                          disabled={busyId !== null}
+                          onClick={() => reject(t)}
+                        >
+                          ↩️ ปฏิเสธ
+                        </button>
                       </div>
                     ) : (
                       <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>—</span>

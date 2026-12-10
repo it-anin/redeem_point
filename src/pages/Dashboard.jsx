@@ -1,9 +1,11 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { collection, getDocs, doc, getDoc, runTransaction, query, where } from 'firebase/firestore'
 import { db } from '../firebase'
 import { useAuth } from '../context/AuthContext'
 import RewardCard from '../components/RewardCard'
 import RewardSectionLabel from '../components/RewardSectionLabel'
+import { isPendingRedemption } from '../utils/transactions'
 
 // อัปโหลดรูปขึ้น Cloudinary (unsigned) แล้วคืน URL
 async function uploadToCloudinary(file) {
@@ -40,13 +42,17 @@ const fmtWhen = (cfg) => cfg?.dateY ? `${pad2(cfg.dateD)}/${pad2(cfg.dateM)} ${f
 
 export default function Dashboard() {
   const { profile, user, patchProfile } = useAuth()
+  const navigate = useNavigate()
+  const submittingRef = useRef(false)
   const [rewards, setRewards] = useState([])
   const [loadingRewards, setLoadingRewards] = useState(true)
+  const [pendingRewardIds, setPendingRewardIds] = useState(() => new Set())
   const [redeeming, setRedeeming] = useState(null) // reward being confirmed
   const [redeemClosing, setRedeemClosing] = useState(false)
   const [proofFile, setProofFile] = useState(null) // รูปหลักฐานแนบ
   const [uploading, setUploading] = useState(false)
-  const [successMsg, setSuccessMsg] = useState('')
+  const [redeemSuccess, setRedeemSuccess] = useState(null) // popup แจ้งเตือนเมื่อแลกรางวัลสำเร็จ
+  const [redeemSuccessClosing, setRedeemSuccessClosing] = useState(false)
   const [errMsg, setErrMsg] = useState('')
   const [pointsModal, setPointsModal] = useState(false)
   const [pointsClosing, setPointsClosing] = useState(false)
@@ -63,8 +69,7 @@ export default function Dashboard() {
 
   useEffect(() => {
     fetchRewards()
-    fetchReceived()
-    fetchApprovedNotifications()
+    fetchMyTransactions()
     fetchRedeemCfg()
   }, [])
 
@@ -83,12 +88,26 @@ export default function Dashboard() {
     } catch { /* ใช้ค่า default */ }
   }
 
-  // แจ้งเตือนรางวัลที่ admin อนุมัติแล้ว (ที่ยังไม่เคยแจ้ง) — จำด้วย localStorage
-  const fetchApprovedNotifications = async () => {
+  // โหลดรายการของพนักงานครั้งเดียว เพื่อใช้ทั้ง 1) ล็อกรางวัลที่รออนุมัติ 2) แต้มที่ได้รับเดือนนี้ 3) แจ้งเตือนอนุมัติแล้ว
+  const fetchMyTransactions = async () => {
     const snap = await getDocs(query(collection(db, 'transactions'), where('employeeId', '==', user.email)))
-    const approved = snap.docs
-      .map(d => ({ id: d.id, ...d.data() }))
-      .filter(t => t.rewardId && t.approval === 'อนุมัติแล้ว')
+    const rows = snap.docs.map(d => ({ id: d.id, ...d.data() }))
+
+    setPendingRewardIds(new Set(rows.filter(isPendingRedemption).map(t => t.rewardId)))
+
+    const now = new Date()
+    const toDate = (t) => t.createdAt?.toDate?.() ?? (t.createdAt instanceof Date ? t.createdAt : null)
+    const list = rows
+      .filter(t => {
+        const dt = toDate(t)
+        return dt && dt.getFullYear() === now.getFullYear() && dt.getMonth() === now.getMonth() && (t.pointsUsed ?? 0) < 0
+      })
+      .map(t => ({ id: t.id, date: toDate(t), points: -(t.pointsUsed ?? 0), note: t.rewardName }))
+      .sort((a, b) => b.date - a.date)
+    setReceived(list)
+
+    // แจ้งเตือนรางวัลที่ admin อนุมัติแล้ว (ที่ยังไม่เคยแจ้ง) — จำด้วย localStorage
+    const approved = rows.filter(t => t.rewardId && t.approval === 'อนุมัติแล้ว')
     const key = `approvedSeen_${user.email}`
     let seen = []
     try { seen = JSON.parse(localStorage.getItem(key) || '[]') } catch { seen = [] }
@@ -107,21 +126,6 @@ export default function Dashboard() {
     setLoadingRewards(false)
   }
 
-  // ดึงรายการแต้มที่ HR เพิ่มให้ในเดือนนี้ (pointsUsed < 0 = ได้รับ)
-  const fetchReceived = async () => {
-    const snap = await getDocs(query(collection(db, 'transactions'), where('employeeId', '==', user.email)))
-    const now = new Date()
-    const toDate = (t) => t.createdAt?.toDate?.() ?? (t.createdAt instanceof Date ? t.createdAt : null)
-    const list = snap.docs.map(d => ({ id: d.id, ...d.data() }))
-      .filter(t => {
-        const dt = toDate(t)
-        return dt && dt.getFullYear() === now.getFullYear() && dt.getMonth() === now.getMonth() && (t.pointsUsed ?? 0) < 0
-      })
-      .map(t => ({ id: t.id, date: toDate(t), points: -(t.pointsUsed ?? 0), note: t.rewardName }))
-      .sort((a, b) => b.date - a.date)
-    setReceived(list)
-  }
-
   // ปิด popup แต้มไม่พอ พร้อมอนิเมชัน slide up out
   const closeNotEnough = () => {
     setNotEnoughClosing(true)
@@ -134,8 +138,22 @@ export default function Dashboard() {
     setTimeout(() => { setSoldOut(false); setSoldOutClosing(false) }, 280)
   }
 
+  // ปิด popup แลกรางวัลสำเร็จ พร้อมอนิเมชัน slide up out
+  const closeRedeemSuccess = () => {
+    setRedeemSuccessClosing(true)
+    setTimeout(() => { setRedeemSuccess(null); setRedeemSuccessClosing(false) }, 280)
+  }
+
+  const goToHistory = () => {
+    const previewEmployee = typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('preview') === 'employee'
+    setRedeemSuccess(null)
+    setRedeemSuccessClosing(false)
+    navigate(previewEmployee ? '/history?preview=employee' : '/history')
+  }
+
   // ปิดกล่องยืนยันการแลกพร้อมอนิเมชัน slide up out
   const closeRedeem = () => {
+    if (submittingRef.current) return
     setRedeemClosing(true)
     setTimeout(() => { setRedeeming(null); setProofFile(null); setErrMsg(''); setRedeemClosing(false) }, 280)
   }
@@ -148,6 +166,7 @@ export default function Dashboard() {
 
   const handleRedeem = async (reward) => {
     setErrMsg('')
+    if (pendingRewardIds.has(reward.id)) return
     if (redeemCfg.open === false || !redeemOpen) return // admin ปิดการแลก หรือยังไม่ถึงเวลา
     if ((profile?.points ?? 0) < reward.pointCost) {
       setErrMsg(`แต้มไม่พอ! ต้องการ ${reward.pointCost} แต้ม (มี ${profile.points})`)
@@ -158,14 +177,31 @@ export default function Dashboard() {
   }
 
   const confirmRedeem = async () => {
+    if (submittingRef.current || !redeeming) return
     const reward = redeeming
     if (reward.requireProof && !proofFile) {
       setErrMsg('กรุณาแนบรูปหลักฐานก่อนยืนยัน')
       return
     }
+    submittingRef.current = true
     setUploading(true)
     setErrMsg('')
     try {
+      // ตรวจกับ Firestore ซ้ำอีกรอบก่อนทำรายการ (กันเปิด 2 แท็บ/2 เครื่องกดซ้ำ)
+      const myTxSnap = await getDocs(query(collection(db, 'transactions'), where('employeeId', '==', user.email)))
+      const alreadyPending = myTxSnap.docs.some(d => {
+        const data = d.data()
+        return data.rewardId === reward.id && isPendingRedemption(data)
+      })
+      if (alreadyPending) {
+        setPendingRewardIds(prev => {
+          const next = new Set(prev)
+          next.add(reward.id)
+          return next
+        })
+        throw new Error('คุณมีรายการแลกรางวัลนี้รออนุมัติอยู่แล้ว กรุณารอ HR อนุมัติก่อน')
+      }
+
       // อัปโหลดรูปหลักฐานก่อน (ถ้ารางวัลกำหนดให้แนบ)
       let proofUrl = null
       if (reward.requireProof && proofFile) {
@@ -211,14 +247,22 @@ export default function Dashboard() {
         })
       })
 
-      // อัปเดตแต้มในหน้าจอทันที ไม่ต้อง refresh
+      // อัปเดตแต้มและล็อกการ์ดรางวัลนี้เป็น "รออนุมัติอยู่" ทันที ไม่ต้อง refresh
       patchProfile({ points: newPoints })
+      setPendingRewardIds(prev => {
+        const next = new Set(prev)
+        next.add(reward.id)
+        return next
+      })
 
       setRedeeming(null)
       setProofFile(null)
-      setSuccessMsg(`แลก "${reward.name}" สำเร็จ! 🎉`)
+      setRedeemSuccess({
+        rewardName: reward.name,
+        pointsUsed: reward.pointCost,
+        remainingPoints: newPoints,
+      })
       fetchRewards()
-      setTimeout(() => setSuccessMsg(''), 3000)
     } catch (e) {
       if (e.message === 'ของหมดแล้ว') {
         // มีคนแลกตัดหน้าไปก่อน → ปิดกล่องยืนยัน แล้วเด้ง popup "ไม่ทันจ้า!"
@@ -231,6 +275,7 @@ export default function Dashboard() {
         setErrMsg(e.message)
       }
     } finally {
+      submittingRef.current = false
       setUploading(false)
     }
   }
@@ -239,14 +284,15 @@ export default function Dashboard() {
   const normalRewards  = rewards.filter(r => r.type !== 'special')
 
   const renderCard = (r) => {
+    const isPending = pendingRewardIds.has(r.id)
     const outOfStock = !r.unlimited && r.stock === 0
     const canAfford = (profile?.points ?? 0) >= r.pointCost
     const masterClosed = redeemCfg.open === false
     const blocked = masterClosed || !redeemOpen
-    // ของหมดและแต้มไม่พอยังกดเพื่อเปิด popup เดิมได้
-    const disabled = blocked && !outOfStock
-    const state = outOfStock ? 'soldout' : masterClosed ? 'paused' : !redeemOpen ? 'scheduled' : !canAfford ? 'insufficient' : 'ready'
-    const buttonLabel = outOfStock ? 'หมดแล้ว' : masterClosed ? 'งดแลกชั่วคราว' : !redeemOpen ? `เปิดแลก ${fmtWhen(redeemCfg)} น.` : !canAfford ? 'แต้มไม่พอ!' : 'แลกเลย!'
+    // รางวัลที่มีรายการรออนุมัติค้างอยู่จะล็อกปุ่มไม่ให้กดซ้ำ; ของหมดและแต้มไม่พอยังกดเพื่อเปิด popup เดิมได้
+    const disabled = isPending || (blocked && !outOfStock)
+    const state = isPending ? 'pending' : outOfStock ? 'soldout' : masterClosed ? 'paused' : !redeemOpen ? 'scheduled' : !canAfford ? 'insufficient' : 'ready'
+    const buttonLabel = isPending ? 'รออนุมัติอยู่' : outOfStock ? 'หมดแล้ว' : masterClosed ? 'งดแลกชั่วคราว' : !redeemOpen ? `เปิดแลก ${fmtWhen(redeemCfg)} น.` : !canAfford ? 'แต้มไม่พอ!' : 'แลกเลย!'
 
     return (
       <RewardCard
@@ -256,6 +302,7 @@ export default function Dashboard() {
         disabled={disabled}
         buttonLabel={buttonLabel}
         onRedeem={() => {
+          if (isPending) return
           if (outOfStock) { setSoldOut(true); return }
           if (blocked) return
           if (!canAfford) { setNotEnough(true); return }
@@ -294,12 +341,7 @@ export default function Dashboard() {
       </div>
 
       {/* Messages */}
-      {successMsg && (
-        <div style={{ background: '#D1FAE5', color: '#065F46', padding: '12px 18px', borderRadius: 'var(--radius-sm)', marginBottom: 20, fontWeight: 700 }}>
-          ✅ {successMsg}
-        </div>
-      )}
-      {errMsg && (
+      {errMsg && !redeeming && (
         <div style={{ background: '#FEE2E2', color: '#991B1B', padding: '12px 18px', borderRadius: 'var(--radius-sm)', marginBottom: 20, fontWeight: 700 }}>
           ⚠️ {errMsg}
         </div>
@@ -330,6 +372,64 @@ export default function Dashboard() {
             )}
           </div>
         </>
+      )}
+
+      {/* แจ้งเตือนเมื่อกดแลกรางวัลสำเร็จ */}
+      {redeemSuccess && (
+        <div
+          className={`modal-overlay ${redeemSuccessClosing ? 'overlay-out' : ''}`}
+          style={{ position: 'fixed', inset: 0, background: 'rgba(46,31,14,0.35)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000, padding: 20 }}
+          onClick={closeRedeemSuccess}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="แลกรางวัลสำเร็จ"
+            className={`card ${redeemSuccessClosing ? 'modal-slideup-out' : 'modal-slideup'}`}
+            style={{ maxWidth: 340, width: '100%', textAlign: 'center', padding: 26 }}
+            onClick={e => e.stopPropagation()}
+          >
+            <img src="/iconcheck.png" alt="" style={{ width: 112, height: 112, objectFit: 'contain', display: 'block', margin: '0 auto 8px' }} />
+            <div style={{ fontSize: 20, fontWeight: 700, color: 'var(--primary-dark)', marginBottom: 4 }}>แลกรางวัลสำเร็จ! 🎉</div>
+            <div style={{ fontSize: 13, color: 'var(--text-muted)', marginBottom: 16 }}>
+              ส่งคำขอเรียบร้อยแล้ว รอ HR อนุมัติ
+            </div>
+
+            <div style={{ background: 'var(--bg)', border: '1.5px solid var(--border)', borderRadius: 'var(--radius-sm)', padding: '12px 14px', marginBottom: 18, textAlign: 'left', display: 'flex', flexDirection: 'column', gap: 8, fontSize: 13 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+                <span style={{ color: 'var(--text-muted)' }}>ของรางวัล</span>
+                <span style={{ fontWeight: 700, textAlign: 'right' }}>🎁 {redeemSuccess.rewardName}</span>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+                <span style={{ color: 'var(--text-muted)' }}>แต้มที่ใช้</span>
+                <span style={{ fontWeight: 700, color: '#991B1B' }}>-{redeemSuccess.pointsUsed?.toLocaleString()} แต้ม</span>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, paddingTop: 6, borderTop: '1px solid var(--border)' }}>
+                <span style={{ color: 'var(--text-muted)' }}>แต้มคงเหลือ</span>
+                <span style={{ fontWeight: 700, color: 'var(--primary-dark)' }}>⭐ {redeemSuccess.remainingPoints?.toLocaleString()} แต้ม</span>
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', gap: 10 }}>
+              <button
+                type="button"
+                className="btn-primary"
+                style={{ flex: 1, padding: '10px 8px', background: 'var(--surface)', color: 'var(--primary-dark)' }}
+                onClick={goToHistory}
+              >
+                ดูประวัติการแลก
+              </button>
+              <button
+                type="button"
+                className="btn-primary"
+                style={{ flex: 1, padding: '10px 8px' }}
+                onClick={closeRedeemSuccess}
+              >
+                ตกลง
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* แจ้งเตือนรางวัลที่อนุมัติแล้ว */}
@@ -436,7 +536,9 @@ export default function Dashboard() {
 
             <div style={{ display: 'flex', gap: 10 }}>
               <button className="btn-danger" style={{ flex: 1 }} onClick={closeRedeem} disabled={uploading}>ยกเลิก</button>
-              <button className="btn-primary" style={{ flex: 1, padding: '10px' }} onClick={confirmRedeem} disabled={uploading}>{uploading ? 'กำลังอัปโหลด...' : 'ยืนยัน'}</button>
+              <button className="btn-primary" style={{ flex: 1, padding: '10px' }} onClick={confirmRedeem} disabled={uploading}>
+                {uploading ? (redeeming.requireProof ? 'กำลังอัปโหลด...' : 'กำลังแลก...') : 'ยืนยัน'}
+              </button>
             </div>
           </div>
         </div>

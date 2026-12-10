@@ -1,6 +1,12 @@
 import { useState, useEffect } from 'react'
 import { collection, getDocs, query, orderBy, limit } from 'firebase/firestore'
 import { db } from '../firebase'
+import {
+  isRejectedTx,
+  getTxDisplayStatus,
+  getTxStatusBadgeClass,
+  formatThaiDateTime,
+} from '../utils/transactions'
 
 export default function Admin() {
   const [employees, setEmployees] = useState([])
@@ -40,18 +46,33 @@ export default function Admin() {
           <div className="hist-list">
             {transactions.length === 0 ? (
               <div style={{ padding: '24px', textAlign: 'center', color: 'var(--text-muted)', fontSize: 13 }}>ยังไม่มีรายการ</div>
-            ) : transactions.map(t => (
-              <div key={t.id} className="hist-item">
-                <div className="hist-icon">🎁</div>
-                <div className="hist-info">
-                  <div className="hist-name">{t.employeeName} → {t.rewardName}</div>
-                  <div className="hist-date">
-                    {t.createdAt?.toDate?.()?.toLocaleDateString('th-TH', { year: 'numeric', month: 'short', day: 'numeric' }) ?? '-'}
+            ) : transactions.map(t => {
+              const rejected = isRejectedTx(t)
+              const pts = t.pointsUsed ?? 0
+              return (
+                <div key={t.id} className="hist-item" style={rejected ? { opacity: 0.78 } : undefined}>
+                  <div className="hist-icon">🎁</div>
+                  <div className="hist-info">
+                    <div className="hist-name">{t.employeeName} → {t.rewardName}</div>
+                    <div className="hist-date">
+                      {formatThaiDateTime(t.createdAt)}
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 4 }}>
+                    {rejected ? (
+                      <div className="hist-pts" style={{ color: 'var(--text-muted)', textDecoration: 'line-through' }}>
+                        -{pts.toLocaleString()}
+                      </div>
+                    ) : pts < 0 ? (
+                      <div className="hist-pts pos">+{Math.abs(pts).toLocaleString()}</div>
+                    ) : (
+                      <div className="hist-pts neg">-{pts.toLocaleString()}</div>
+                    )}
+                    <span className={`badge ${getTxStatusBadgeClass(t)}`}>{getTxDisplayStatus(t)}</span>
                   </div>
                 </div>
-                <div className="hist-pts neg">-{t.pointsUsed?.toLocaleString()}</div>
-              </div>
-            ))}
+              )
+            })}
           </div>
         </div>
 

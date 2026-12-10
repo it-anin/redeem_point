@@ -24,7 +24,7 @@ export default function RewardCard({ reward, state, disabled, buttonLabel, onRed
   const special = reward.type === 'special'
   const outOfStock = !reward.unlimited && reward.stock === 0
   const valueIndex = reward.name?.indexOf('มูลค่า') ?? -1
-  const actionIcon = state === 'scheduled' ? 'clock' : state === 'paused' ? 'pause' : outOfStock ? 'close' : 'arrow'
+  const actionIcon = (state === 'scheduled' || state === 'pending') ? 'clock' : state === 'paused' ? 'pause' : outOfStock ? 'close' : 'arrow'
 
   return (
     <article className="reward-doodle" data-state={state} aria-label={reward.name}>
