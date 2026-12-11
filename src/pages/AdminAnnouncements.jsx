@@ -3,6 +3,7 @@ import { collection, query, orderBy, getDocs, addDoc, deleteDoc, doc } from 'fir
 import { db } from '../firebase'
 import { uploadFileToCloudinary } from '../cloudinary'
 import { PDFDocument } from 'pdf-lib'
+import { MAX_PDF_MB, MAX_PDF_PAGES, pdfSizeError, pdfPageCountError } from '../announcementPdf'
 
 const EMPTY = { title: '', body: '' }
 
@@ -40,12 +41,18 @@ export default function AdminAnnouncements() {
     try {
       let pdfUrl = null
       let pdfName = null
+      let pageCount = null
       if (pdfFile) {
-        // บังคับให้เป็น PDF หน้าเดียว
+        // ตรวจขนาดก่อน (ยังไม่ต้องโหลดไฟล์เข้าหน่วยความจำ)
+        const sizeError = pdfSizeError(pdfFile.size)
+        if (sizeError) throw new Error(sizeError)
+        // นับจำนวนหน้า (อ่านอย่างเดียว ไม่แก้ไขไฟล์) แล้วตรวจเพดานจำนวนหน้า
         const bytes = await pdfFile.arrayBuffer()
         const pdf = await PDFDocument.load(bytes, { ignoreEncryption: true })
-        const pages = pdf.getPageCount()
-        if (pages !== 1) throw new Error(`รองรับเฉพาะ PDF หน้าเดียว (ไฟล์นี้มี ${pages} หน้า)`)
+        pageCount = pdf.getPageCount()
+        const pageError = pdfPageCountError(pageCount)
+        if (pageError) throw new Error(pageError)
+        // อัปทั้งเล่มเป็นไฟล์เดียว ลำดับหน้าเป็นไปตามที่อยู่ในไฟล์
         pdfUrl = await uploadFileToCloudinary(pdfFile)
         pdfName = pdfFile.name
       }
@@ -53,7 +60,7 @@ export default function AdminAnnouncements() {
         title: form.title,
         body: form.body,
         createdAt: new Date(),
-        ...(pdfUrl ? { pdfUrl, pdfName } : {}),
+        ...(pdfUrl ? { pdfUrl, pdfName, pageCount } : {}),
       })
       setMsg({ type: 'success', text: `โพสต์ประกาศ "${form.title}" สำเร็จ!` })
       setForm(EMPTY)
@@ -117,7 +124,7 @@ export default function AdminAnnouncements() {
               />
             </div>
             <div style={{ marginBottom: 16 }}>
-              <label style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-muted)', display: 'block', marginBottom: 6 }}>📄 แนบไฟล์ PDF (หน้าเดียวเท่านั้น, ไม่บังคับ)</label>
+              <label style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-muted)', display: 'block', marginBottom: 6 }}>📄 แนบไฟล์ PDF (ไม่เกิน {MAX_PDF_PAGES} หน้า และ {MAX_PDF_MB} MB, ไม่บังคับ)</label>
               <input type="file" accept="application/pdf,.pdf" onChange={e => setPdfFile(e.target.files[0] || null)} style={{ fontSize: 13 }} />
               {pdfFile && <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 6 }}>เลือกแล้ว: {pdfFile.name}</div>}
             </div>

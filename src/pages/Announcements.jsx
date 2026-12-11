@@ -3,6 +3,7 @@ import { collection, query, orderBy, getDocs } from 'firebase/firestore'
 import { db } from '../firebase'
 import { useAuth } from '../context/AuthContext'
 import { setAnnouncementIds } from '../announcementsCache'
+import { pageCountOf, pageImageUrl } from '../announcementPdf'
 
 export default function Announcements() {
   const { user } = useAuth()
@@ -98,13 +99,17 @@ export default function Announcements() {
                 <div style={{ fontSize: 14, color: 'var(--text)', whiteSpace: 'pre-wrap', lineHeight: 1.6 }}>{a.body}</div>
                 {a.pdfUrl && (
                   <div style={{ marginTop: 12 }}>
-                    <a href={a.pdfUrl} target="_blank" rel="noreferrer">
-                      <img
-                        src={a.pdfUrl.replace('/upload/', '/upload/pg_1,w_1200,q_auto/').replace(/\.pdf$/i, '.jpg')}
-                        alt={a.pdfName || 'เอกสาร'}
-                        style={{ width: '100%', borderRadius: 12, border: '1.5px solid var(--border)', display: 'block' }}
-                      />
-                    </a>
+                    {/* วาดทุกหน้าเรียงจากบนลงล่าง — หน้าที่ยังไม่ถึงจอจะโหลดทีหลัง (lazy) */}
+                    {Array.from({ length: pageCountOf(a) }, (_, i) => (
+                      <a key={i} href={a.pdfUrl} target="_blank" rel="noreferrer" style={{ display: 'block', marginBottom: 10 }}>
+                        <img
+                          src={pageImageUrl(a.pdfUrl, i + 1)}
+                          alt={`${a.pdfName || 'เอกสาร'} หน้า ${i + 1}`}
+                          loading="lazy"
+                          style={{ width: '100%', borderRadius: 12, border: '1.5px solid var(--border)', display: 'block' }}
+                        />
+                      </a>
+                    ))}
                     <a href={a.pdfUrl} target="_blank" rel="noreferrer" style={{ display: 'inline-block', marginTop: 8, fontSize: 13, fontWeight: 700, color: 'var(--primary-dark)' }}>
                       📄 เปิด PDF ต้นฉบับ
                     </a>
