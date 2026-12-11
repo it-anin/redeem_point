@@ -701,6 +701,10 @@ tr:hover td { background: var(--bg); }
 @keyframes modal-slideup { from { opacity: 0; transform: translateY(80px); } to { opacity: 1; transform: translateY(0); } }
 @keyframes modal-slideup-out { from { opacity: 1; transform: translateY(0); } to { opacity: 0; transform: translateY(-80px); } }
 
+/* วงกลมหมุน "กำลังตรวจรูป…" (กล่องยืนยันการแลกที่ต้องตรวจใบเสร็จ) */
+.spinner { display: inline-block; width: 14px; height: 14px; vertical-align: -2px; border: 2.5px solid var(--border); border-top-color: var(--primary-dark); border-radius: 50%; animation: spinner-rotate 0.8s linear infinite; }
+@keyframes spinner-rotate { to { transform: rotate(360deg); } }
+
 /* Slide down เข้า/ออก (ฟอร์มเพิ่มประกาศ) */
 .slidedown-in { animation: slidedown-in 0.5s cubic-bezier(0.16, 1, 0.3, 1); transform-origin: top center; }
 .slidedown-out { animation: slidedown-out 0.28s ease forwards; transform-origin: top center; }

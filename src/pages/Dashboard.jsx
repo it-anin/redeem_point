@@ -8,6 +8,9 @@ import RewardSectionLabel from '../components/RewardSectionLabel'
 import { redeemReward } from '../pointsDb'
 import { useRedeemOpen } from '../useRedeemOpen'
 import { isPendingRedemption } from '../utils/transactions'
+import { checkFoodReceipt, preloadReceiptChecker, releaseReceiptChecker, PHASE } from '../receiptOcr'
+import { CHECK, describeCheck, receiptRuleText } from '../foodReceipt'
+import { PROOF_KIND, proofRequirement } from '../rewardProof'
 
 // อัปโหลดรูปขึ้น Cloudinary (unsigned) แล้วคืน URL
 async function uploadToCloudinary(file) {
@@ -21,6 +24,14 @@ async function uploadToCloudinary(file) {
   if (!res.ok) throw new Error('อัปโหลดรูปไม่สำเร็จ')
   const data = await res.json()
   return data.secure_url
+}
+
+// สีกล่องผลตรวจรูป (tone จาก describeCheck): ผ่าน = เขียว · ผ่านแบบตรวจไม่ได้ = เหลือง · ไม่ผ่าน = แดง (โทนเดียวกับแบนเนอร์ error ด้านล่าง)
+const CHECK_TONE_STYLE = {
+  checking: { background: 'var(--bg)', color: 'var(--text)' },
+  ok: { background: '#D1FAE5', color: '#065F46' },
+  warn: { background: '#FEF3C7', color: '#92400E' },
+  block: { background: '#FEE2E2', color: '#991B1B' },
 }
 
 // ค่า default ถ้ายังโหลด settings/redeem ไม่เสร็จ (admin ตั้งค่าได้ในหน้าจัดการรางวัล)
@@ -79,6 +90,9 @@ export default function Dashboard() {
   const [redeeming, setRedeeming] = useState(null) // reward being confirmed
   const [redeemClosing, setRedeemClosing] = useState(false)
   const [proofFile, setProofFile] = useState(null) // รูปหลักฐานแนบ
+  const [proofPreview, setProofPreview] = useState(null) // object URL ของรูปที่เลือก (สร้างครั้งเดียวต่อรูป — ดู effect ด้านล่าง)
+  const [proofCheck, setProofCheck] = useState(null) // ผลตรวจใบเสร็จ: null = ยังไม่ได้ตรวจ | { checking: true, phase } | { result }
+  const checkSeq = useRef(0) // เลขรอบของการตรวจ: ผลที่กลับมาช้ากว่ารอบล่าสุด (เลือกรูปใหม่/ปิดกล่องไปแล้ว) ถูกทิ้ง
   const [uploading, setUploading] = useState(false)
   const [redeemSuccess, setRedeemSuccess] = useState(null) // popup แจ้งเตือนเมื่อแลกรางวัลสำเร็จ
   const [redeemSuccessClosing, setRedeemSuccessClosing] = useState(false)
@@ -119,6 +133,43 @@ export default function Dashboard() {
     lastPoints.current = profile?.points
     loadMyTransactions({ notifyApproved: false })
   }, [profile?.points])
+
+  // ── ด่านตรวจใบเสร็จ (เฉพาะรางวัลที่แอดมินตั้ง "ชนิดหลักฐาน = ใบเสร็จค่าอาหาร" — ดู rewardProof.js / foodReceipt.js / receiptOcr.js) ──
+  // ตรวจในมือถือของพนักงานเอง (OCR) ทันทีที่เลือกรูป — ตรวจก่อนอัปโหลด และอัปโหลดรูปต้นฉบับ (ไม่ใช่รูปที่ย่อ); ไม่เก็บผลตรวจลง Firestore
+  const proofReq = proofRequirement(redeeming) // redeeming = null → required: false
+  const foodCheck = proofReq.required && proofReq.kind === PROOF_KIND.FOOD_RECEIPT
+  const checking = !!proofCheck?.checking
+  const checkResult = proofCheck?.result ?? null
+  const verdict = checkResult ? describeCheck(checkResult) : null
+  const verdictView = verdict ?? describeCheck(null) // ไม่มีผลค้างอยู่ (ไม่ควรเกิด) → "ยังไม่ได้ตรวจรูป" + ปุ่มตรวจอีกครั้ง ไม่ปล่อยให้กล่องว่าง
+  // เลือกรูปแล้วแต่ยังไม่ผ่าน (กำลังตรวจ / ไม่ผ่าน / โหลดตัวตรวจพลาด) = กดยืนยันไม่ได้ · ยังไม่ได้เลือกรูป = กดได้ เพื่อให้ขึ้นข้อความ "กรุณาแนบรูปหลักฐาน"
+  const proofBlocked = foodCheck && !!proofFile && !(verdict && verdict.pass)
+  // ปุ่ม "ตรวจอีกครั้ง": โหลดตัวตรวจไม่สำเร็จ (รูปเดิม เลือกซ้ำไม่ได้เพราะ input ไม่ยิง change ถ้าไฟล์เดิม) หรือไม่มีผลค้างอยู่ (กันติดสถานะว่าง)
+  // (ใช้ในกล่องผลตรวจเท่านั้น ซึ่งโชว์เมื่อเป็นรางวัลใบเสร็จ + เลือกรูปแล้ว + ไม่ได้กำลังตรวจ)
+  const canRetryCheck = !checkResult || checkResult.status === CHECK.LOAD_FAILED
+
+  // เปิดกล่องยืนยันของรางวัลที่ต้องตรวจใบเสร็จ → เริ่มโหลดตัวตรวจรอไว้ (ตอนเลือกรูปจะพร้อมใช้) · ปิดกล่อง → ยกเลิกงานที่ค้าง + คืนหน่วยความจำ
+  const foodRewardId = foodCheck ? redeeming.id : null
+  useEffect(() => {
+    if (!foodRewardId) return undefined
+    preloadReceiptChecker()
+    return () => {
+      checkSeq.current += 1 // ชั้นป้องกันที่สอง (clearProof ก็ทำ): ผลของรอบที่ค้างอยู่ต้องถูกทิ้ง ไม่ว่ากล่องจะถูกปิดด้วยทางไหน
+      releaseReceiptChecker()
+    }
+  }, [foodRewardId])
+
+  // รูปตัวอย่าง: สร้าง object URL ครั้งเดียวต่อรูปที่เลือก แล้วคืนเมื่อเปลี่ยนรูป/ปิดกล่อง
+  // (เดิมเรียก URL.createObjectURL ใน JSX ทุกครั้งที่ render — รั่วทีละรูป และรูปกะพริบเมื่อ re-render; ตอนนี้ re-render ถี่ขึ้นตามสถานะการตรวจ)
+  useEffect(() => {
+    if (!proofFile || typeof URL.createObjectURL !== 'function') {
+      setProofPreview(null)
+      return undefined
+    }
+    const url = URL.createObjectURL(proofFile)
+    setProofPreview(url)
+    return () => URL.revokeObjectURL(url)
+  }, [proofFile])
 
   // ดึงรายการของพนักงานคนนี้ "ครั้งเดียว" แล้วใช้ทำทั้ง 1) ล็อกรางวัลที่รออนุมัติ 2) popup "แต้มที่ได้รับเดือนนี้" 3) popup "อนุมัติแล้ว!"
   // (เดิมยิงคิวรีเดียวกันสองรอบทุกครั้งที่เปิดหน้าหลัก — กินโควตาอ่านฟรีรายวันของ Firestore เป็นสองเท่า)
@@ -178,11 +229,47 @@ export default function Dashboard() {
     setTimeout(() => { setRedeemSuccess(null); setRedeemSuccessClosing(false) }, 280)
   }
 
+  // ล้างรูปหลักฐาน + ผลตรวจ (และทิ้งผลตรวจที่ยังค้างอยู่) — เรียกทุกทางที่กล่องยืนยันปิด และตอนเปิดกล่องใหม่ (เริ่มจากกล่องสะอาดเสมอ)
+  // หมายเหตุ: ผลตรวจที่มาช้าแล้วตกลงในสถานะตอนไม่มีรูป ไม่เคยโผล่บนจอ (กล่องผลตรวจแสดงเฉพาะตอนมีรูป และการเลือกรูปทุกครั้งเริ่มรอบใหม่)
+  // → การ +1 เลขรอบและการรีเซ็ตผลตรวจตรงนี้ (กับใน pickProof) เป็นชั้นป้องกันซ้อน: ลบออกแล้วจอไม่เพี้ยนและเทสต์ไม่ล้ม — เก็บไว้กันพังเมื่อแก้หน้าจอภายหลัง
+  const clearProof = () => {
+    checkSeq.current += 1
+    setProofFile(null)
+    setProofCheck(null)
+  }
+
+  // ตรวจรูป: ผลที่กลับมาช้ากว่ารอบล่าสุด (เลือกรูปใหม่/ปิดกล่องไปแล้ว) ถูกทิ้ง
+  const runCheck = async (file) => {
+    const seq = ++checkSeq.current
+    setProofCheck({ checking: true, phase: null })
+    let result
+    try {
+      result = await checkFoodReceipt(file, {
+        minAmount: proofReq.minAmount,
+        onPhase: (phase) => { if (checkSeq.current === seq) setProofCheck({ checking: true, phase }) },
+      })
+    } catch (e) {
+      // ตัวตรวจดักทุกอย่างในตัวเอง ไม่ควรโยนออกมา — ถ้าหลุดมา ถือว่าตรวจไม่ได้ (ปล่อยผ่าน ไม่บล็อกพนักงานเพราะบั๊กของเรา)
+      result = { status: CHECK.SKIPPED, amount: null, label: null, reason: 'error', error: String(e?.message || e), minAmount: proofReq.minAmount }
+    }
+    if (checkSeq.current !== seq) return
+    setProofCheck({ result }) // result = null (ตัวตรวจยกเลิกทั้งที่ยังเป็นรูปปัจจุบัน — ไม่ควรเกิด) → กล่องขึ้น "ยังไม่ได้ตรวจรูป" + ปุ่มตรวจอีกครั้ง
+  }
+
+  // เลือก/เปลี่ยน/ยกเลิกรูปหลักฐาน
+  const pickProof = (file) => {
+    checkSeq.current += 1
+    setErrMsg('')
+    setProofFile(file)
+    setProofCheck(null)
+    if (file && foodCheck) runCheck(file)
+  }
+
   // ปิดกล่องยืนยันการแลกพร้อมอนิเมชัน slide up out
   const closeRedeem = () => {
     if (submittingRef.current) return
     setRedeemClosing(true)
-    setTimeout(() => { setRedeeming(null); setProofFile(null); setErrMsg(''); setRedeemClosing(false) }, 280)
+    setTimeout(() => { setRedeeming(null); clearProof(); setErrMsg(''); setRedeemClosing(false) }, 280)
   }
 
   // ปิด popup แต้มพร้อมอนิเมชัน jelly out
@@ -199,7 +286,7 @@ export default function Dashboard() {
       setErrMsg(`แต้มไม่พอ! ต้องการ ${reward.pointCost} แต้ม (มี ${profile.points})`)
       return
     }
-    setProofFile(null)
+    clearProof()
     setRedeeming(reward)
   }
 
@@ -248,7 +335,7 @@ export default function Dashboard() {
       })
 
       setRedeeming(null)
-      setProofFile(null)
+      clearProof()
       setRedeemSuccess({
         rewardName: reward.name,
         pointsUsed: reward.pointCost,
@@ -259,14 +346,14 @@ export default function Dashboard() {
       if (e.message === 'ของหมดแล้ว') {
         // มีคนแลกตัดหน้าไปก่อน → ปิดกล่องยืนยัน แล้วเด้ง popup "ไม่ทันจ้า!"
         setRedeeming(null)
-        setProofFile(null)
+        clearProof()
         setErrMsg('')
         setSoldOut(true)
         fetchRewards() // รีเฟรชสต็อกให้ปุ่มกลายเป็น "หมดแล้ว"
       } else if (e.code === 'PRICE_CHANGED') {
         // แอดมินเพิ่งแก้ราคา → ปิดกล่องยืนยัน แจ้งที่หน้าหลัก แล้วโหลดรางวัลใหม่ให้เห็นราคาล่าสุดก่อนกดแลกอีกครั้ง
         setRedeeming(null)
-        setProofFile(null)
+        clearProof()
         setErrMsg(e.message)
         fetchRewards()
       } else {
@@ -508,15 +595,40 @@ export default function Dashboard() {
 
             {redeeming.requireProof && (
               <div style={{ textAlign: 'left', marginBottom: 16 }}>
-                <label style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-muted)', display: 'block', marginBottom: 6 }}>📎 แนบรูปหลักฐาน (เช่น ใบเสร็จ) *</label>
+                <label style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-muted)', display: 'block', marginBottom: 6 }}>
+                  {foodCheck ? '📎 แนบใบเสร็จ สลิป หรือแคปออเดอร์ *' : '📎 แนบรูปหลักฐาน (เช่น ใบเสร็จ) *'}
+                </label>
+                {foodCheck && (
+                  // กติกาบอกก่อนถ่ายรูป ไม่ใช่มารู้ตอนโดนบล็อก
+                  <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 8, lineHeight: 1.5 }}>{receiptRuleText(proofReq.minAmount)}</div>
+                )}
                 <input
                   type="file"
                   accept="image/*"
-                  onChange={e => setProofFile(e.target.files[0] || null)}
+                  onChange={e => pickProof(e.target.files[0] || null)}
                   style={{ fontSize: 13, width: '100%' }}
                 />
-                {proofFile && (
-                  <img src={URL.createObjectURL(proofFile)} alt="หลักฐาน" style={{ marginTop: 10, width: '100%', maxHeight: 160, objectFit: 'cover', borderRadius: 12, border: '1.5px solid var(--border)' }} />
+                {proofFile && proofPreview && (
+                  <img src={proofPreview} alt="หลักฐาน" style={{ marginTop: 10, width: '100%', maxHeight: 160, objectFit: 'cover', borderRadius: 12, border: '1.5px solid var(--border)' }} />
+                )}
+                {foodCheck && proofFile && (
+                  <div role="status" aria-live="polite" style={{ marginTop: 10, padding: '8px 12px', borderRadius: 'var(--radius-sm)', fontSize: 13, ...CHECK_TONE_STYLE[checking ? 'checking' : verdictView.tone] }}>
+                    {checking ? (
+                      <>
+                        <div style={{ fontWeight: 800 }}><span className="spinner" aria-hidden="true" /> กำลังตรวจรูป…</div>
+                        {proofCheck.phase === PHASE.LOADING && <div style={{ marginTop: 4, fontWeight: 600 }}>กำลังโหลดตัวตรวจรูป (ครั้งแรกอาจใช้เวลาสักครู่)</div>}
+                        {proofCheck.phase === PHASE.READING && <div style={{ marginTop: 4, fontWeight: 600 }}>กำลังอ่านตัวหนังสือในรูป</div>}
+                      </>
+                    ) : (
+                      <>
+                        <div style={{ fontWeight: 800 }}>{verdictView.title}</div>
+                        {verdictView.detail && <div style={{ marginTop: 4, fontWeight: 600 }}>{verdictView.detail}</div>}
+                        {canRetryCheck && (
+                          <button type="button" className="btn-primary" style={{ marginTop: 8, padding: '6px 14px', fontSize: 13 }} onClick={() => runCheck(proofFile)}>ตรวจอีกครั้ง</button>
+                        )}
+                      </>
+                    )}
+                  </div>
                 )}
               </div>
             )}
@@ -527,7 +639,7 @@ export default function Dashboard() {
 
             <div style={{ display: 'flex', gap: 10 }}>
               <button className="btn-danger" style={{ flex: 1 }} onClick={closeRedeem} disabled={uploading}>ยกเลิก</button>
-              <button className="btn-primary" style={{ flex: 1, padding: '10px' }} onClick={confirmRedeem} disabled={uploading}>
+              <button className="btn-primary" style={{ flex: 1, padding: '10px' }} onClick={confirmRedeem} disabled={uploading || proofBlocked}>
                 {uploading ? (redeeming.requireProof ? 'กำลังอัปโหลด...' : 'กำลังแลก...') : 'ยืนยัน'}
               </button>
             </div>
