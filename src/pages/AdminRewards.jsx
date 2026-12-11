@@ -1,8 +1,10 @@
 import { useState, useEffect, useRef } from 'react'
 import { collection, getDocs, addDoc, doc, updateDoc, deleteDoc, getDoc, setDoc } from 'firebase/firestore'
 import { db } from '../firebase'
+import { EMPTY_PROOF_FORM, PROOF_KIND, proofFieldsFromForm, proofFormFromReward, proofRequirement } from '../rewardProof'
 
-const EMPTY = { name: '', description: '', pointCost: '', stock: '', type: 'normal', image: '', unlimited: false, requireProof: false }
+// requireProof / proofKind / minReceiptAmount มาจาก rewardProof.js (นิยามชนิดหลักฐานอยู่ที่เดียว ใช้ร่วมกับหน้าแลกของพนักงาน)
+const EMPTY = { name: '', description: '', pointCost: '', stock: '', type: 'normal', image: '', unlimited: false, ...EMPTY_PROOF_FORM }
 
 // ไอคอนตามประเภทรางวัล (ใช้แสดงเมื่อไม่มีรูป)
 const typeEmoji = (type) => (type === 'special' ? '🌟' : '🎁')
@@ -87,7 +89,7 @@ export default function AdminRewards() {
   }
 
   const openAdd = () => { setEditing(null); setForm(EMPTY); setShowForm(true); scrollToForm() }
-  const openEdit = (r) => { setEditing(r); setForm({ name: r.name, description: r.description ?? '', pointCost: r.pointCost, stock: r.stock ?? '', type: r.type ?? 'normal', image: r.image ?? '', unlimited: r.unlimited ?? false, requireProof: r.requireProof ?? false }); setShowForm(true); scrollToForm() }
+  const openEdit = (r) => { setEditing(r); setForm({ name: r.name, description: r.description ?? '', pointCost: r.pointCost, stock: r.stock ?? '', type: r.type ?? 'normal', image: r.image ?? '', unlimited: r.unlimited ?? false, ...proofFormFromReward(r) }); setShowForm(true); scrollToForm() }
 
   const handleSave = async (e) => {
     e.preventDefault()
@@ -101,7 +103,7 @@ export default function AdminRewards() {
         pointCost: Number(form.pointCost),
         stock: form.unlimited ? null : Number(form.stock),
         unlimited: !!form.unlimited,
-        requireProof: !!form.requireProof,
+        ...proofFieldsFromForm(form), // requireProof + proofKind + minReceiptAmount (เขียนครบทั้งสามฟิลด์ทุกครั้ง)
         type: form.type,
         emoji: typeEmoji(form.type), // ตั้งไอคอนอัตโนมัติตามประเภท
         image: imageUrl,
@@ -158,6 +160,13 @@ export default function AdminRewards() {
         )}
       </div>
       {r.description && <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 8 }}>{r.description}</div>}
+      {(() => {
+        // ป้ายบอกแอดมินว่ารางวัลนี้เปิดด่านตรวจใบเสร็จอยู่ (ไว้ดูสถานะสวิตช์ปิดฉุกเฉินจากหน้ารวม)
+        const proof = proofRequirement(r)
+        return proof.required && proof.kind === PROOF_KIND.FOOD_RECEIPT ? (
+          <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--primary-dark)', marginBottom: 8 }}>🧾 ตรวจใบเสร็จอัตโนมัติ · ยอดสุทธิ ≥ {proof.minAmount.toLocaleString()} บาท</div>
+        ) : null
+      })()}
       <div className="cost-pill" style={{ marginBottom: 14 }}>⭐ {r.pointCost?.toLocaleString()} แต้ม</div>
       <div style={{ display: 'flex', gap: 8 }}>
         <button className="btn-primary" style={{ flex: 1, padding: '8px', fontSize: 13 }} onClick={() => openEdit(r)}>✏️ แก้ไข</button>
@@ -309,6 +318,39 @@ export default function AdminRewards() {
                   📎 ต้องแนบรูปหลักฐานตอนแลก (เช่น ใบเสร็จ)
                 </label>
               </div>
+              {form.requireProof && (
+                <div style={{ gridColumn: '1 / -1', display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 12 }}>
+                  <div>
+                    <label style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-muted)', display: 'block', marginBottom: 6 }}>ชนิดหลักฐาน</label>
+                    <select className="input" value={form.proofKind} onChange={e => setForm(f => ({ ...f, proofKind: e.target.value }))}>
+                      <option value={PROOF_KIND.ANY}>🖼️ รูปอะไรก็ได้</option>
+                      <option value={PROOF_KIND.FOOD_RECEIPT}>🧾 ใบเสร็จค่าอาหาร (ตรวจอัตโนมัติ)</option>
+                    </select>
+                  </div>
+                  {form.proofKind === PROOF_KIND.FOOD_RECEIPT && (
+                    <div>
+                      <label style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-muted)', display: 'block', marginBottom: 6 }}>ยอดใบเสร็จขั้นต่ำ (บาท) *</label>
+                      <input
+                        className="input"
+                        type="number"
+                        min={1}
+                        step="0.01"
+                        required
+                        value={form.minReceiptAmount}
+                        onChange={e => setForm(f => ({ ...f, minReceiptAmount: e.target.value }))}
+                        placeholder="200"
+                      />
+                    </div>
+                  )}
+                  {form.proofKind === PROOF_KIND.FOOD_RECEIPT && (
+                    <div style={{ gridColumn: '1 / -1', fontSize: 11, color: 'var(--text-muted)', lineHeight: 1.6 }}>
+                      💡 ระบบอ่านรูปในมือถือของพนักงานเอง (ฟรี) แล้วกดยืนยันไม่ได้ถ้าไม่ใช่ใบเสร็จ/สลิป/แคปออเดอร์ หรือยอดสุทธิที่จ่ายต่ำกว่าเกณฑ์ (เท่ากับเกณฑ์ผ่าน) — ไม่รับบิลเขียนมือ
+                      <br />
+                      ⚠️ ด่านนี้ <b>ไม่ได้ตรวจว่าเป็นค่าอาหารจริง</b> และไม่ตรวจวันที่/ใบเสร็จซ้ำ — แอดมินยังต้องดูรูปตอนอนุมัติเหมือนเดิม · ถ้าตรวจผิดพลาดบ่อย สลับกลับเป็น "รูปอะไรก็ได้" ได้ทันที (มีผลกับพนักงานที่เปิดหน้าหลักครั้งถัดไป)
+                    </div>
+                  )}
+                </div>
+              )}
               <div style={{ gridColumn: '1 / -1' }}>
                 <label style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-muted)', display: 'block', marginBottom: 6 }}>ลิงก์รูปภาพ (URL, ไม่บังคับ)</label>
                 <input
