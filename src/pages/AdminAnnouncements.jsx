@@ -3,7 +3,7 @@ import { collection, query, orderBy, getDocs, addDoc, deleteDoc, doc } from 'fir
 import { db } from '../firebase'
 import { uploadFileToCloudinary } from '../cloudinary'
 import { PDFDocument } from 'pdf-lib'
-import { MAX_PDF_MB, MAX_PDF_PAGES, pdfSizeError, pdfPageCountError } from '../announcementPdf'
+import { pdfSizeError, pdfPageCountError } from '../announcementPdf'
 
 const EMPTY = { title: '', body: '' }
 
@@ -124,7 +124,6 @@ export default function AdminAnnouncements() {
               />
             </div>
             <div style={{ marginBottom: 16 }}>
-              <label style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-muted)', display: 'block', marginBottom: 6 }}>📄 แนบไฟล์ PDF (ไม่เกิน {MAX_PDF_PAGES} หน้า และ {MAX_PDF_MB} MB, ไม่บังคับ)</label>
               <input type="file" accept="application/pdf,.pdf" onChange={e => setPdfFile(e.target.files[0] || null)} style={{ fontSize: 13 }} />
               {pdfFile && <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 6 }}>เลือกแล้ว: {pdfFile.name}</div>}
             </div>
