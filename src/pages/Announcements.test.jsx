@@ -60,4 +60,21 @@ describe('employee announcements', () => {
     expect(container.textContent).toContain('ประกาศเดียว')
     expect(container.querySelector('.announcements-navigation')).toBeNull()
   })
+
+  it('วาดทุกหน้าของ PDF หลายหน้าเรียงจากหน้า 1 ส่วนประกาศเก่าที่ไม่มี pageCount วาดหน้าเดียว', async () => {
+    getDocs.mockResolvedValue({ docs: [
+      { id: 'multi', data: () => ({ title: 'ใบปลิว 3 หน้า', body: 'x', pdfUrl: 'https://res.cloudinary.com/demo/image/upload/v1/flyer.pdf', pdfName: 'flyer.pdf', pageCount: 3 }) },
+      { id: 'old', data: () => ({ title: 'ประกาศเก่า', body: 'y', pdfUrl: 'https://res.cloudinary.com/demo/image/upload/v1/old.pdf' }) },
+    ] })
+    await act(async () => root.render(<Announcements />))
+
+    const [multiCard, oldCard] = container.querySelectorAll('article')
+    const srcsOf = (card) => [...card.querySelectorAll('img')].map((img) => img.getAttribute('src'))
+    expect(srcsOf(multiCard)).toEqual([
+      'https://res.cloudinary.com/demo/image/upload/pg_1,w_1200,q_auto/v1/flyer.jpg',
+      'https://res.cloudinary.com/demo/image/upload/pg_2,w_1200,q_auto/v1/flyer.jpg',
+      'https://res.cloudinary.com/demo/image/upload/pg_3,w_1200,q_auto/v1/flyer.jpg',
+    ])
+    expect(srcsOf(oldCard)).toEqual(['https://res.cloudinary.com/demo/image/upload/pg_1,w_1200,q_auto/v1/old.jpg'])
+  })
 })

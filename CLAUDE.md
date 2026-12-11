@@ -72,6 +72,7 @@ src/
   firebase.js           # init firebase (auth, db)
   cloudinary.js         # uploadFileToCloudinary() — รูป/PDF
   announcementsCache.js # cache id ประกาศในหน่วยความจำ (อ่านครั้งเดียวต่อรอบเปิดแอป) — ใช้นับเลขแดงที่ BottomNav
+  announcementPdf.js    # ตรรกะล้วนของประกาศ PDF หลายหน้า: เพดาน 30 หน้า / 10 MB + URL รูปรายหน้า (pg_N) — มี announcementPdf.test.js
   importHistory.js      # ตรรกะล้วนของ "📥 นำเข้าประวัติย้อนหลัง": แยกข้อความที่วาง / จับคู่พนักงาน / สร้างแผน + แถวประวัติ (ไม่แตะ Firebase) — มี importHistory.test.js
   importHistoryDb.js    # ส่วนเขียน Firestore ของเครื่องมือนำเข้า: importOne / rollbackOne (รับ db เป็นพารามิเตอร์)
   pointsLedger.js       # ตรรกะล้วน "แถวใน transactions แต่ละแบบมีผลต่อยอดอย่างไร" (isRedemption / isRejected / spentOf / netUsedOf / reconcile) — ทุกหน้าใช้นิยามเดียวกัน; มี pointsLedger.test.js
@@ -145,7 +146,7 @@ src/
 | `pendingEmployees` | รหัสพนักงาน | name, code, department, points, role, createdAt (รอผูกบัญชี) |
 | `rewards` | auto | name, description, pointCost, stock, unlimited, type(`normal`/`special`), emoji, image, requireProof, createdAt |
 | `transactions` | auto | employeeId(=อีเมล), employeeName, rewardId, rewardName, pointsUsed, status, approval, proofUrl, note, addedByAdmin(แถวที่ admin บันทึกการแลกให้), imported + importBatch(แถวที่นำเข้าจากระบบเก่า + id ชุดนำเข้า — ดู 📥 นำเข้าประวัติย้อนหลัง), editedAt, createdAt |
-| `announcements` | auto | title, body, pdfUrl, pdfName, createdAt |
+| `announcements` | auto | title, body, pdfUrl, pdfName, pageCount(จำนวนหน้าของ PDF — ไม่มีค่า = 1 หน้า), createdAt |
 | `auditLogs` | auto | action(แก้ไข/ลบ/เพิ่ม/`reset_points`/`import_history`/`import_rollback`), txId, employeeName, rewardName, detail, by, at (เก็บถาวร แก้/ลบไม่ได้) |
 | `settings` | `redeem` | open(เปิด/ปิดการแลก master), enabled(ล็อกเวลา), hour, minute, dateY/dateM/dateD (admin ตั้งในหน้าจัดการรางวัล) |
 
@@ -220,7 +221,7 @@ src/
 
 ### Announcements.jsx (ประกาศ)
 - โลโก้ iconmegaphone.png + กล่องคำพูด, ฟอนต์ทั้งหน้าเป็น Itim
-- แสดงประกาศ + ถ้ามี PDF (หน้าเดียว) แสดงเป็นรูป (Cloudinary `pg_1` render) + ลิงก์เปิดต้นฉบับ
+- แสดงประกาศ + ถ้ามี PDF วาดทุกหน้าเป็นรูปเรียงจากบนลงล่างในการ์ดเดียว (Cloudinary `pg_1` ถึง `pg_N` ตาม `pageCount`; ประกาศเก่าไม่มี pageCount = 1 หน้า; `loading="lazy"`) + ลิงก์เปิดต้นฉบับ
 - **เลขแดงประกาศใหม่** (BottomNav): อ่าน id ประกาศ **ครั้งเดียวต่อรอบเปิดแอป** ผ่าน `announcementsCache.js` เปลี่ยนหน้าแล้วคำนวณจาก cache + localStorage (ไม่ยิง Firestore ซ้ำ); หน้านี้อ่านรายการของตัวเองอยู่แล้วจึงส่ง id ต่อให้ cache (`setAnnouncementIds`) · ⚠️ ประกาศที่โพสต์ตอนพนักงานเปิดแอปค้างอยู่ เลขแดงจะขึ้นตอนเปิดแอปครั้งถัดไป
 
 ### History.jsx (ประวัติการแลก)
@@ -278,7 +279,7 @@ admin เห็น sidebar ซ้าย (เมนูเต็ม) — บนจ
 - ⚠️ หน้านี้ค้างได้นาน จึงต้องตรวจสถานะล่าสุด **ใน transaction**: ทำได้เฉพาะแถวที่ยัง "รออนุมัติ" จริง — แอดมินอีกคน/แท็บเก่าจัดการไปแล้ว → `STALE` หน้าจอแก้สถานะแถวให้ตรงความจริงแล้วแจ้ง (`GONE` = แถวถูกลบ → เอาออกจากหน้าจอ); เดิมปฏิเสธซ้ำคืนแต้มซ้ำ และอนุมัติทับแถวที่ปฏิเสธ/คืนแต้มไปแล้วได้ — เทสต์: `pages/AdminApprovals.test.js` + `emulator-tests/run.mjs`
 
 ### AdminAnnouncements.jsx (จัดการประกาศ)
-- โพสต์/ลบประกาศ + แนบ **PDF หน้าเดียว** (เช็คด้วย pdf-lib → อัป Cloudinary)
+- โพสต์/ลบประกาศ + แนบ **PDF ได้หลายหน้า** (ไม่เกิน 30 หน้า / 10 MB — ค่าอยู่ที่ `announcementPdf.js`): ตรวจขนาด → นับหน้าด้วย pdf-lib → อัปทั้งเล่มไป Cloudinary ครั้งเดียว → บันทึก `pageCount`
 
 ### AdminHistory.jsx (ประวัติทั้งหมด)
 - **จัดกลุ่มตามพนักงานแต่ละคน** (ไม่ใช่ลิสต์เรียงเวลารวมแล้ว) — เรียงชื่อ ก-ฮ (`localeCompare(…, 'th')`), รายการในกลุ่มยังเรียงล่าสุดก่อน; ตารางไม่มีคอลัมน์ "พนักงาน" แล้ว (ชื่ออยู่บนแถวหัวกลุ่ม)
