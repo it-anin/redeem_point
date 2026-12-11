@@ -2,6 +2,8 @@ import {
   analyzeReceiptText,
   describeCheck,
   normalizeOcrText,
+  parseMinAmount,
+  receiptRuleText,
   isPassing,
   CHECK,
   DEFAULT_MIN_AMOUNT,
@@ -139,6 +141,39 @@ describe('เกณฑ์ยอด (เท่ากับเกณฑ์ = ผ�
       expect(run('ยอดสุทธิ 199.00', { minAmount: bad }).minAmount).toBe(200)
     }
   })
+
+  // Number(null) / Number('') / Number(false) / Number([]) ได้ 0 → ถ้าไม่ดัก "ค่าที่หายไป" จะกลายเป็นเกณฑ์ 0 = ผ่านทุกใบเสร็จแบบเงียบๆ
+  test.each([[null], [''], ['   '], [false], [true], [[]], [[5]], [{}], [Infinity], [-Infinity], ['Infinity']])(
+    'เกณฑ์ที่ไม่ใช่ตัวเลขจริง (%j) = ค่าเริ่มต้น 200 ไม่ใช่ 0',
+    (bad) => {
+      const r = run('ยอดสุทธิ 150.00', { minAmount: bad })
+      expect(r.minAmount).toBe(200)
+      expect(r.status).toBe(CHECK.LOW)
+    },
+  )
+
+  test('ข้อความบอกเกณฑ์ใช้ค่าเดียวกับการตัดสิน (เกณฑ์หาย = 200 ทั้งตัดสินและข้อความ)', () => {
+    expect(describeCheck({ status: CHECK.LOW, amount: 150, minAmount: null }).title).toContain('200')
+    expect(describeCheck({ status: CHECK.LOW, amount: 150, minAmount: '' }).detail).toContain('200')
+  })
+
+  test.each([
+    [0, 0],
+    [200, 200],
+    [150.5, 150.5],
+    ['300', 300],
+    [' 250 ', 250],
+    ['1e3', 1000],
+  ])('parseMinAmount(%j) = %s (ตัวเลขจริงเท่านั้น)', (input, expected) => {
+    expect(parseMinAmount(input)).toBe(expected)
+  })
+
+  test.each([[undefined], [null], [''], ['  '], ['abc'], ['12abc'], [true], [false], [[]], [[5]], [{}], [NaN]])(
+    'parseMinAmount(%j) = NaN (ไม่ใช่ตัวเลขจริง)',
+    (input) => {
+      expect(parseMinAmount(input)).toBeNaN()
+    },
+  )
 
   test('เกณฑ์เป็นสตริงตัวเลข/มีทศนิยมได้ (มาจากช่องกรอกของแอดมิน)', () => {
     expect(run('ยอดสุทธิ 150.50', { minAmount: '150.5' }).status).toBe(CHECK.OK)
@@ -571,6 +606,30 @@ describe('describeCheck', () => {
       expect(`${d.title}${d.detail}`).not.toMatch(/HR|แอดมิน|ติดต่อ/)
     },
   )
+
+  // ข้อความกติกาที่โชว์ข้างช่องแนบรูป (พนักงานต้องรู้เกณฑ์ก่อนถ่ายรูป ไม่ใช่รู้ตอนโดนบล็อก)
+  test.each([
+    [200, 'ยอดสุทธิตั้งแต่ 200 บาท · ต้องเห็นยอดรวมชัด · ไม่รับบิลเขียนมือ'],
+    [1500, 'ยอดสุทธิตั้งแต่ 1,500 บาท · ต้องเห็นยอดรวมชัด · ไม่รับบิลเขียนมือ'],
+    [150.5, 'ยอดสุทธิตั้งแต่ 150.50 บาท · ต้องเห็นยอดรวมชัด · ไม่รับบิลเขียนมือ'],
+    ['300', 'ยอดสุทธิตั้งแต่ 300 บาท · ต้องเห็นยอดรวมชัด · ไม่รับบิลเขียนมือ'],
+    [null, 'ยอดสุทธิตั้งแต่ 200 บาท · ต้องเห็นยอดรวมชัด · ไม่รับบิลเขียนมือ'], // ค่าหาย = 200 เหมือนตอนตัดสิน
+    [undefined, 'ยอดสุทธิตั้งแต่ 200 บาท · ต้องเห็นยอดรวมชัด · ไม่รับบิลเขียนมือ'],
+  ])('receiptRuleText(%j)', (min, expected) => {
+    expect(receiptRuleText(min)).toBe(expected)
+  })
+
+  test('ไฟล์ที่เปิดเป็นรูปไม่ได้ (NOT_DOC + reason undecodable): ข้อความเฉพาะ ไม่ใช่ "ไม่ใช่ใบเสร็จ" และไม่ชี้ไปหาแอดมิน', () => {
+    const d = describeCheck({ status: CHECK.NOT_DOC, reason: 'undecodable', minAmount: 200 })
+    expect(d.pass).toBe(false)
+    expect(d.tone).toBe('block')
+    expect(d.title).toBe('เปิดรูปนี้ไม่ได้')
+    expect(d.detail).toContain('เลือกรูปใหม่')
+    expect(`${d.title}${d.detail}`).not.toMatch(/HR|แอดมิน|ติดต่อ|ใบเสร็จ/)
+    // เหตุผลอื่นของ ข. ยังได้ข้อความเดิม
+    expect(describeCheck({ status: CHECK.NOT_DOC, reason: 'noDocWords' }).title).toBe('รูปนี้ไม่ใช่ใบเสร็จ สลิปโอนเงิน หรือแคปออเดอร์')
+    expect(describeCheck({ status: CHECK.NOT_DOC }).title).toBe('รูปนี้ไม่ใช่ใบเสร็จ สลิปโอนเงิน หรือแคปออเดอร์')
+  })
 
   test('อ่านไม่ได้: แนะนำวิธีถ่ายใหม่ครบ 4 ข้อ', () => {
     const { detail } = describeCheck({ status: CHECK.UNREADABLE })

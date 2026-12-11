@@ -1,0 +1,4 @@
+# ไฟล์ OCR ที่ฝังกับเว็บ (public/static/ocr/**): ห้าม git แปลงปลายบรรทัด (Windows core.autocrlf) และไม่ต้องทำ diff
+# ไฟล์เพี้ยนแม้ไบต์เดียว ตัวตรวจใบเสร็จจะเปิดไม่ขึ้น — มีเทสต์ตรวจ SHA-256 (src/receiptOcrAssets.test.js)
+/public/static/ocr/** binary
+/public/static/ocr/**/README.md text diff merge

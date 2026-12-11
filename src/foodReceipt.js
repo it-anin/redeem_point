@@ -20,7 +20,7 @@ export const DEFAULT_MIN_AMOUNT = 200
 export const CHECK = Object.freeze({
   OK: 'ok', //                    ผ่าน
   LOW: 'low', //                  ก. อ่านยอดได้ แต่ต่ำกว่าเกณฑ์
-  NOT_DOC: 'notDoc', //           ข. ไม่ใช่เอกสารจ่ายเงิน (รูปอาหาร เมนู ป้ายร้าน รูปคน หรือไม่มีข้อความ)
+  NOT_DOC: 'notDoc', //           ข. ไม่ใช่เอกสารจ่ายเงิน (รูปอาหาร เมนู ป้ายร้าน รูปคน หรือไม่มีข้อความ) — หรือ reason 'undecodable' = ไฟล์เปิดเป็นรูปไม่ได้
   UNREADABLE: 'unreadable', //    ค. อ่านยอดรวมไม่ได้ (มืด เบลอ เอียง ตัดขอบ ยอดไม่ชัด)
   SKIPPED: 'skipped', //          ง. เครื่องรันตัวตรวจไม่ได้/เกินเวลา → ปล่อยผ่าน (สถานะนี้ไม่ได้บอกอะไรเกี่ยวกับรูป)
   LOAD_FAILED: 'loadFailed', //   โหลดตัวตรวจไม่สำเร็จ → ให้ลองใหม่
@@ -221,8 +221,16 @@ function pickTotal(lines, bahtStyle) {
 
 // ── 4) ตัดสิน ─────────────────────────────────────────────────────────────────────
 
+// ค่าเกณฑ์ที่ "เป็นตัวเลขจริง" (เลข หรือสตริงตัวเลขจากช่องกรอก) → จำนวน; ไม่งั้น NaN
+// ⚠️ ห้ามใช้ Number(value) ตรงๆ: Number(null) / Number('') / Number(false) / Number([]) ได้ 0 (และ true → 1, [5] → 5)
+//    ค่าที่หายไปจะกลายเป็นเกณฑ์ 0 = ผ่านทุกใบเสร็จแบบเงียบๆ — "ไม่มีค่า" ต้องถอยไปค่าเริ่มต้น 200 (ทิศที่ถูกของการล้มเหลว)
+export function parseMinAmount(value) {
+  const isNumeric = typeof value === 'number' || (typeof value === 'string' && value.trim() !== '')
+  return isNumeric ? Number(value) : NaN
+}
+
 function normalizeMin(minAmount) {
-  const n = Number(minAmount)
+  const n = parseMinAmount(minAmount)
   return Number.isFinite(n) && n >= 0 ? n : DEFAULT_MIN_AMOUNT
 }
 
@@ -275,6 +283,15 @@ export function describeCheck(result) {
         detail: `ต้องใช้ใบเสร็จที่ยอดสุทธิตั้งแต่ ${fmtMin(min)} บาทขึ้นไป — เลือกรูปใหม่เพื่อตรวจอีกครั้ง`,
       }
     case CHECK.NOT_DOC:
+      // ไฟล์ที่เบราว์เซอร์เปิดเป็นรูปไม่ได้ (ตัวห่อ OCR ตัดสิน) — ไม่ใช่ "ใบเสร็จผิดชนิด" จึงใช้ข้อความของมันเอง
+      if (result.reason === 'undecodable') {
+        return {
+          pass: false,
+          tone: 'block',
+          title: 'เปิดรูปนี้ไม่ได้',
+          detail: 'ไฟล์นี้ไม่ใช่รูปภาพ หรือเป็นชนิดที่เครื่องนี้เปิดไม่ได้ — เลือกรูปใหม่ (เช่น JPG หรือ PNG)',
+        }
+      }
       return {
         pass: false,
         tone: 'block',
@@ -298,4 +315,9 @@ export function describeCheck(result) {
     default:
       return { pass: false, tone: 'block', title: 'ยังไม่ได้ตรวจรูป', detail: '' }
   }
+}
+
+// ข้อความกติกาที่โชว์ข้างช่องแนบรูป — พนักงานควรรู้เกณฑ์ก่อนถ่ายรูป ไม่ใช่มารู้ตอนโดนบล็อก
+export function receiptRuleText(minAmount) {
+  return `ยอดสุทธิตั้งแต่ ${fmtMin(normalizeMin(minAmount))} บาท · ต้องเห็นยอดรวมชัด · ไม่รับบิลเขียนมือ`
 }
