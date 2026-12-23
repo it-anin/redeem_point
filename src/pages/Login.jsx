@@ -79,7 +79,7 @@ export default function Login() {
                 {/* รูป linkcard เป็นพื้น + ช่องกรอกรหัสซ้อนทับลงบนรูป */}
                 <div style={{ position: 'relative', width: '100%', maxWidth: 300, margin: '0 auto 12px' }}>
                   <img
-                    src="/linkcard.png"
+                    src="/linkcard.webp"
                     alt="ผูกบัญชีครั้งแรก — กรอกรหัสพนักงาน"
                     style={{ width: '100%', height: 'auto', display: 'block', borderRadius: 16 }}
                   />
@@ -146,7 +146,7 @@ export default function Login() {
                 style={{ display: 'block', width: '100%', background: 'none', border: 'none', padding: 0, cursor: loading ? 'not-allowed' : 'pointer', opacity: loading ? 0.6 : 1 }}
               >
                 <img
-                  src="/loginmain.png"
+                  src="/loginmain.webp"
                   alt="เข้าสู่ระบบด้วยบัญชี Google ของคุณ"
                   style={{ width: '100%', maxWidth: 368, height: 'auto', display: 'block', margin: '0 auto', borderRadius: 18 }}
                 />

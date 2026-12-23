@@ -4,13 +4,13 @@ import { getAnnouncementIds } from '../announcementsCache'
 import { useAuth } from '../context/AuthContext'
 
 const NAV_EMPLOYEE = [
-  { to: '/dashboard',     icon: <img src="/Home.png" alt="" style={{ width: 32, height: 32, objectFit: 'contain', verticalAlign: 'middle' }} />, label: 'หน้าหลัก' },
-  { to: '/announcements', icon: <img src="/Megaphone.png" alt="" style={{ width: 32, height: 32, objectFit: 'contain', verticalAlign: 'middle' }} />, label: 'ประกาศ' },
-  { to: '/history',       icon: <img src="/logocheck.png" alt="" style={{ width: 32, height: 32, objectFit: 'contain', verticalAlign: 'middle' }} />, label: 'ประวัติการแลก' },
+  { to: '/dashboard',     icon: <img src="/Home.webp" alt="" style={{ width: 32, height: 32, objectFit: 'contain', verticalAlign: 'middle' }} />, label: 'หน้าหลัก' },
+  { to: '/announcements', icon: <img src="/Megaphone.webp" alt="" style={{ width: 32, height: 32, objectFit: 'contain', verticalAlign: 'middle' }} />, label: 'ประกาศ' },
+  { to: '/history',       icon: <img src="/logocheck.webp" alt="" style={{ width: 32, height: 32, objectFit: 'contain', verticalAlign: 'middle' }} />, label: 'ประวัติการแลก' },
 ]
 
-// ไอคอน sidebar admin ทั้งหมดใช้ iconplus.png
-const MENU_ICON = <img src="/iconplus.png" alt="" style={{ width: 30, height: 30, objectFit: 'contain', verticalAlign: 'middle' }} />
+// ไอคอน sidebar admin ทั้งหมดใช้ iconplus.webp
+const MENU_ICON = <img src="/iconplus.webp" alt="" style={{ width: 30, height: 30, objectFit: 'contain', verticalAlign: 'middle' }} />
 
 const NAV_ADMIN = [
   { to: '/admin',              icon: MENU_ICON, label: 'Overview' },
@@ -51,7 +51,7 @@ function SidebarContent({ onClose, compact }) {
     return (
       <>
         <div className="sidebar-logo">
-          <div className="sidebar-logo-icon" style={{ background: 'none', border: 'none' }}><img src="/iconsleep.png" alt="" style={{ width: 70, height: 70, objectFit: 'contain' }} /></div>
+          <div className="sidebar-logo-icon" style={{ background: 'none', border: 'none' }}><img src="/iconsleep.webp" alt="" style={{ width: 70, height: 70, objectFit: 'contain' }} /></div>
           <div className="speech-bubble" style={{ marginLeft: 6 }}>
             <div className="sidebar-logo-name">ZzZz</div>
             <div className="sidebar-logo-sub">ลาเยอะอดได้แต้มนะ </div>
@@ -81,7 +81,7 @@ function SidebarContent({ onClose, compact }) {
   return (
     <>
       <div className="sidebar-logo" style={{ justifyContent: 'center' }}>
-        <div className="sidebar-logo-icon" style={{ background: 'none', border: 'none' }}><img src="/iconadmin.png" alt="" style={{ width: 100, height: 100, objectFit: 'contain' }} /></div>
+        <div className="sidebar-logo-icon" style={{ background: 'none', border: 'none' }}><img src="/iconadmin.webp" alt="" style={{ width: 100, height: 100, objectFit: 'contain' }} /></div>
         <div className="speech-bubble" style={{ marginLeft: 20, padding: '12px 16px' }}>
           <div className="sidebar-logo-name">Admin</div>
           <div className="sidebar-logo-sub">ดูแลระบบ</div>

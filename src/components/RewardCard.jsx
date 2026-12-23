@@ -35,7 +35,7 @@ export default function RewardCard({ reward, state, disabled, buttonLabel, onRed
       <span className="reward-doodle__decoration reward-doodle__decoration--star" aria-hidden="true"><DoodleIcon name="spark" /></span>
       <span className="reward-doodle__decoration reward-doodle__decoration--heart" aria-hidden="true"><DoodleIcon name="heart" /></span>
       <div className="reward-doodle__media">
-        {reward.image ? <img src={reward.image} alt={reward.name} /> : <span aria-hidden="true">{reward.emoji ?? '🎁'}</span>}
+        {reward.image ? <img src={reward.image} alt={reward.name} loading="lazy" decoding="async" /> : <span aria-hidden="true">{reward.emoji ?? '🎁'}</span>}
       </div>
       <div className="reward-doodle__info">
         <h3>{valueIndex > 0 ? reward.name.slice(0, valueIndex).trim() : reward.name}</h3>

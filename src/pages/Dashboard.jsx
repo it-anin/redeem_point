@@ -387,7 +387,7 @@ export default function Dashboard() {
             style={{ maxWidth: 340, width: '100%', textAlign: 'center', padding: 26 }}
             onClick={e => e.stopPropagation()}
           >
-            <img src="/iconcheck.png" alt="" style={{ width: 112, height: 112, objectFit: 'contain', display: 'block', margin: '0 auto 8px' }} />
+            <img src="/iconcheck.webp" alt="" style={{ width: 112, height: 112, objectFit: 'contain', display: 'block', margin: '0 auto 8px' }} />
             <div style={{ fontSize: 20, fontWeight: 700, color: 'var(--primary-dark)', marginBottom: 4 }}>แลกรางวัลสำเร็จ! 🎉</div>
             <div style={{ fontSize: 13, color: 'var(--text-muted)', marginBottom: 16 }}>
               {`แลก "${redeemSuccess.rewardName}" สำเร็จ! ส่งคำขอแล้ว รอ HR อนุมัติ`}
@@ -448,7 +448,7 @@ export default function Dashboard() {
       {notEnough && (
         <div className={`modal-overlay ${notEnoughClosing ? 'overlay-out' : ''}`} style={{ position: 'fixed', inset: 0, background: 'rgba(46,31,14,0.35)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000, padding: 20 }} onClick={closeNotEnough}>
           <div className={`card ${notEnoughClosing ? 'modal-slideup-out' : 'modal-slideup'}`} style={{ maxWidth: 320, width: '100%', textAlign: 'center', padding: 28 }} onClick={e => e.stopPropagation()}>
-            <img src="/iconcry.png" alt="" style={{ width: 150, height: 150, objectFit: 'contain', display: 'block', margin: '0 auto 12px' }} />
+            <img src="/iconcry.webp" alt="" style={{ width: 150, height: 150, objectFit: 'contain', display: 'block', margin: '0 auto 12px' }} />
             <div style={{ fontSize: 18, fontWeight: 600, marginBottom: 25 }}>แต้มไม่พอ!</div>
             <button className="btn-primary" style={{ width: '100%', padding: '11px' }} onClick={closeNotEnough}>ไปทำงานก่อน</button>
           </div>
@@ -459,7 +459,7 @@ export default function Dashboard() {
       {soldOut && (
         <div className={`modal-overlay ${soldOutClosing ? 'overlay-out' : ''}`} style={{ position: 'fixed', inset: 0, background: 'rgba(46,31,14,0.35)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000, padding: 20 }} onClick={closeSoldOut}>
           <div className={`card ${soldOutClosing ? 'modal-slideup-out' : 'modal-slideup'}`} style={{ maxWidth: 320, width: '100%', textAlign: 'center', padding: 28 }} onClick={e => e.stopPropagation()}>
-            <img src="/iconlol.png" alt="" style={{ width: 150, height: 150, objectFit: 'contain', display: 'block', margin: '0 auto 12px' }} />
+            <img src="/iconlol.webp" alt="" style={{ width: 150, height: 150, objectFit: 'contain', display: 'block', margin: '0 auto 12px' }} />
             <div style={{ fontSize: 18, fontWeight: 600, marginBottom: 25 }}>ไม่ทันจ้า! มีคนตัดหน้า</div>
             <button className="btn-primary" style={{ width: '100%', padding: '11px' }} onClick={closeSoldOut}>รอรอบหน้า</button>
           </div>
@@ -501,7 +501,7 @@ export default function Dashboard() {
       {redeeming && (
         <div className={`modal-overlay ${redeemClosing ? 'overlay-out' : ''}`} style={{ position: 'fixed', inset: 0, background: 'rgba(46,31,14,0.35)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000, padding: 20 }}>
           <div className={`card ${redeemClosing ? 'modal-slideup-out' : 'modal-slideup'}`} style={{ maxWidth: 360, width: '100%', textAlign: 'center', padding: 28 }}>
-            <div style={{ marginBottom: 12 }}><img src="/star-profile.png" alt="" style={{ width: 56, height: 56, objectFit: 'contain' }} /></div>
+            <div style={{ marginBottom: 12 }}><img src="/star-profile.webp" alt="" style={{ width: 56, height: 56, objectFit: 'contain' }} /></div>
             <div style={{ fontSize: 18, fontWeight: 800, marginBottom: 6 }}>ยืนยันการแลก?</div>
             <div style={{ fontSize: 14, color: 'var(--text-muted)', marginBottom: 4 }}>{redeeming.name}</div>
             <div className="cost-pill" style={{ marginBottom: 16 }}>⭐ {redeeming.pointCost?.toLocaleString()} แต้ม</div>
