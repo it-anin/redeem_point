@@ -49,7 +49,8 @@ REACT_APP_CLOUDINARY_UPLOAD_PRESET=...   # ต้องเป็น Unsigned pre
 - `firebase.json` ผูก `firestore.rules` ไว้ → deploy เว็บ+rules พร้อมกัน, SPA rewrite ทุก path → `/index.html`
 - คำสั่ง: `npm run build` → `firebase deploy --only "hosting,firestore:rules"` (PowerShell ต้องใส่ quote รอบ list)
 - ⚠️ โดเมน site เพิ่มเติม (`anin-reward-point.web.app`) ต้องเพิ่มใน **Auth → Authorized domains** เอง ไม่งั้น Google login ไม่ผ่าน
-- **Cache headers ใน `firebase.json`** — `**` (ทุก path → SPA rewrite เป็น index.html) ตั้ง `no-cache`, ส่วน `/static/**` (ชื่อไฟล์มี hash) ตั้ง `immutable` 1 ปี
+- **Cache headers ใน `firebase.json`** — 3 กฎ เรียงตามลำดับ (path ที่ตรงหลายกฎ ใช้ค่าจาก **กฎที่อยู่หลังสุด**): `**` (ทุก path → SPA rewrite เป็น index.html) ตั้ง `no-cache, no-store, must-revalidate` · รูป (`png|webp|gif|jpg|jpeg|svg`) ตั้ง `public, max-age=86400` (1 วัน) · `/static/**` (ชื่อไฟล์มี hash) ตั้ง `immutable` 1 ปี
+  - ⚠️ กฎรูปห้ามลบ: ถ้าไม่มี รูปใน `public/` จะโดน `no-store` จาก `**` → เบราว์เซอร์ดาวน์โหลดใหม่ **ทุกครั้งที่เปิดแอป** (เคยเป็นสาเหตุหนึ่งที่มือถือโหลดช้า)
   - เหตุผล: ค่า default ของ Firebase Hosting คือ `max-age=3600` ทำให้มือถือค้างบันเดิลเก่าได้ถึง 1 ชม. หลัง deploy (เคยทำให้ `authDomain` เก่าค้างจน debug หลงทาง)
   - ⚠️ Firebase จับคู่ header จาก **path ที่ร้องขอ** ไม่ใช่ไฟล์ปลายทาง → ตั้ง `source: "/index.html"` **ไม่มีผล** กับการเปิด `/` ต้องใช้ `**`
 - **ตรวจผล deploy จริงได้ด้วย curl** (อย่าเดา):
@@ -64,7 +65,8 @@ REACT_APP_CLOUDINARY_UPLOAD_PRESET=...   # ต้องเป็น Unsigned pre
 ## โครงสร้างไฟล์
 
 ```
-public/                 # รูปไอคอน/โลโก้ (icon.png, Home.png, Megaphone.png, iconcheck.png ฯลฯ)
+public/                 # รูปไอคอน/โลโก้ที่เสิร์ฟจริง (icon.webp, Home.webp, Megaphone.webp, iconcheck.webp ฯลฯ) — ย่อขนาดแล้ว
+image-originals/        # ต้นฉบับความละเอียดเต็มของรูปที่ย่อ — ไม่ถูก deploy (แก้รูปให้แก้ที่นี่ แล้วย่อ/แปลงไปวางใน public/)
 emulator-tests/         # เทสต์ Firestore emulator ด้วยโค้ดจริง + firestore.rules จริง (run.mjs) — `npm run test:emulator`; config = firebase.emulator.json (แยกจาก firebase.json ที่ใช้ deploy)
 src/
   index.js, index.css   # entry + CSS+theme ทั้งหมด (ตัวแปรสี + คลาส utility)
@@ -116,8 +118,8 @@ src/
 - **อ่านโปรไฟล์ไม่ได้** (เช่น โควตา Firestore หมด/เน็ตหลุด) → `AuthProvider` โชว์หน้า "ระบบขัดข้องชั่วคราว" + ปุ่มลองใหม่ (`LoadErrorScreen`) แทนหน้าขาว (เดิม `getDoc` พังแล้ว `setLoading(false)` ไม่ถูกเรียก → หน้าขาวทั้งแอป)
 - **redirect หลัง login เป็นแบบ declarative** — `Login.jsx` ไม่เรียก `navigate()` เอง (จะ race กับ `onAuthStateChanged` ที่ยัง `getDoc` profile ไม่เสร็จ → เด้งกลับ login ต้องกด 2 รอบ) แต่ใช้ `if (user) return <Navigate to="/" replace />` รอจน profile พร้อมแล้วค่อยพาเข้าหน้าหลัก
 - **หน้า login มีตัวการ์ตูนเคลื่อนไหว** `iconmove.webp` (พื้นหลังโปร่งใส 160×160px) แทน emoji เดิม
-- **ไม่มีปุ่ม "เข้าสู่ระบบด้วย Google" แล้ว** — กดที่ **รูป `loginmain.png`** (ครอบด้วย `<button>` เพื่อโฟกัส/กดด้วยคีย์บอร์ดได้) เพื่อเรียก `signInWithRedirect`; ตอนกำลังโหลดรูปจางลง + ขึ้น "กำลังเข้าสู่ระบบ..."
-- **ขั้นผูกบัญชีครั้งแรก** — ใช้รูป `linkcard.png` เป็นพื้น + **ช่องกรอกรหัสซ้อนทับบนรูป** (`position: absolute`, ปรับ `bottom`/`width`/`padding`/`fontSize` ให้ตรงช่องว่างในรูป); รหัสบังคับ **ตัวพิมพ์ใหญ่เสมอ** (`toUpperCase()` + `textTransform: uppercase`); **ไม่มีปุ่มยืนยัน** — กด Enter ในช่องเพื่อ submit (ขึ้น "กำลังผูกบัญชี..." ตอนโหลด) + ปุ่ม "← ใช้บัญชี Google อื่น"
+- **ไม่มีปุ่ม "เข้าสู่ระบบด้วย Google" แล้ว** — กดที่ **รูป `loginmain.webp`** (ครอบด้วย `<button>` เพื่อโฟกัส/กดด้วยคีย์บอร์ดได้) เพื่อเรียก `signInWithRedirect`; ตอนกำลังโหลดรูปจางลง + ขึ้น "กำลังเข้าสู่ระบบ..."
+- **ขั้นผูกบัญชีครั้งแรก** — ใช้รูป `linkcard.webp` เป็นพื้น + **ช่องกรอกรหัสซ้อนทับบนรูป** (`position: absolute`, ปรับ `bottom`/`width`/`padding`/`fontSize` ให้ตรงช่องว่างในรูป); รหัสบังคับ **ตัวพิมพ์ใหญ่เสมอ** (`toUpperCase()` + `textTransform: uppercase`); **ไม่มีปุ่มยืนยัน** — กด Enter ในช่องเพื่อ submit (ขึ้น "กำลังผูกบัญชี..." ตอนโหลด) + ปุ่ม "← ใช้บัญชี Google อื่น"
 - **iconmove.webp ซ้อนทับบนการ์ด** (marginBottom ติดลบ) ให้การ์ตูนนั่งบนการ์ด
 - **ล็อกไม่ให้หน้า login เลื่อน** — `useEffect` ตั้ง `body.overflow = hidden` ตอนเข้าหน้า (คืนค่าเมื่อออก) + container `height: 100dvh; overflow: hidden`
 
@@ -188,44 +190,44 @@ src/
 
 ## 📱 หน้า MOBILE (พนักงาน)
 
-พนักงานถูกบังคับเป็น layout มือถือเสมอ (`forceMobile` ใน `Layout.jsx`) — ซ่อน sidebar เดสก์ท็อป, แสดง topbar (แบนเนอร์ `texttopbar.png` กดเปิด drawer) + bottom nav
+พนักงานถูกบังคับเป็น layout มือถือเสมอ (`forceMobile` ใน `Layout.jsx`) — ซ่อน sidebar เดสก์ท็อป, แสดง topbar (แบนเนอร์ `texttopbar.webp` กดเปิด drawer) + bottom nav
 
 ### เมนูล่าง (BottomNav) — `NAV_EMPLOYEE`
-1. **หน้าหลัก** (Home.png) → `/dashboard`
-2. **ประกาศ** (Megaphone.png) → `/announcements` — มี **badge ตัวเลข** ประกาศที่ยังไม่อ่าน
-3. **ประวัติการแลก** (logocheck.png) → `/history`
+1. **หน้าหลัก** (Home.webp) → `/dashboard`
+2. **ประกาศ** (Megaphone.webp) → `/announcements` — มี **badge ตัวเลข** ประกาศที่ยังไม่อ่าน
+3. **ประวัติการแลก** (logocheck.webp) → `/history`
 
 > กล่องคำพูด (speech bubble) ทั้ง 3 หน้า mobile ใช้ **รูปข้อความ** แทนตัวอักษร (PNG โปร่งใส + คลาส `.img-glow` เรืองนีออน): หน้าหลัก = `testtext.png`, ประกาศ = `textreward.png`, ประวัติ = `texthistory.png`
 
 ### Drawer (แฮมเบอร์เกอร์ / กด topbar)
-แบบ compact: โลโก้ (iconsleep.png) + กล่องคำพูด + การ์ดข้อมูล (ชื่อ/แผนก/รหัสพนักงาน) + ปุ่มออกจากระบบ
+แบบ compact: โลโก้ (iconsleep.webp) + กล่องคำพูด + การ์ดข้อมูล (ชื่อ/แผนก/รหัสพนักงาน) + ปุ่มออกจากระบบ
 
 ### Dashboard.jsx (หน้าหลัก)
 - ทักทาย + รูปโลโก้ + กล่องคำพูด (speech bubble)
 - **ชิปแต้มคงเหลือ** — พื้นเป็นรูป `pointchip.png` (width 100%) + **ตัวเลขแต้มซ้อนทับ** (`position: absolute`, ปรับ `right`/`top`) มีแสงนีออน (`.neon-glow`) → **กดเพื่อดู popup "แต้มที่ได้รับเดือนนี้"** (jelly in/out; เฉพาะแถวที่ `pointsUsed < 0` ของเดือนปัจจุบัน และ **ไม่นับแถว `imported`** (ยอดยกมาจากระบบเก่าไม่ใช่แต้มที่เพิ่งได้รับ); ใช้ข้อมูลชุดเดียวกับที่โหลดตอนเปิดหน้า และโหลดใหม่เฉพาะตอน `profile.points` เปลี่ยนจริง ไม่ยิงคิวรีตอนกดชิป) ตัวเลขแต้มบนชิปมาจาก `profile.points` ซึ่งอัปเดตสดผ่าน `onSnapshot` ใน `AuthContext`
 - รางวัลแยก 2 กลุ่ม: **🌟 รางวัลพิเศษ** (badge pulse) / **🎁 รางวัลปกติ**
 - การ์ดรางวัล (ฟอนต์ Itim ทั้งการ์ดรวมปุ่มแลก): รูป/emoji, ป้ายสต็อก (ขาว), ป้ายประเภท, รายละเอียด, ราคาแต้ม, ปุ่มแลก
-  - แต้มไม่พอ → ปุ่ม "แต้มไม่พอ!" กดแล้วเด้ง popup "แต้มไม่พอ!" (รูป `iconcry.png`, ฟอนต์ Itim ทั้งการ์ดรวมปุ่ม)
+  - แต้มไม่พอ → ปุ่ม "แต้มไม่พอ!" กดแล้วเด้ง popup "แต้มไม่พอ!" (รูป `iconcry.webp`, ฟอนต์ Itim ทั้งการ์ดรวมปุ่ม)
   - **admin ปิดการแลก** (`open: false`) → ปุ่ม disable แสดง "🔴 งดแลกชั่วคราว"
   - **ยังไม่ถึงเวลาเปิดแลก** → ปุ่ม disable แสดง "⏰ เปิดแลก HH:MM น." (หรือ DD/MM HH:MM ถ้ากำหนดวัน) — **ปุ่มเปลี่ยนพอดีเวลา และเปลี่ยนตามที่แอดมินตั้งแบบสด ไม่ต้องรีเฟรช**:
     - ฟัง `settings/redeem` ด้วย `onSnapshot` ตลอดที่อยู่หน้านี้ → แอดมินแก้เวลา/ปิดล็อก/กด "เปิด-ปิดการแลกทันที" แล้วปุ่มบนมือถือที่เปิดค้างเปลี่ยนตามทันที (เดิม `getDoc` ครั้งเดียวตอนเปิดหน้า ต้องรีเฟรชหรือสลับหน้า) — อ่าน 1 ครั้งตอนเปิดหน้า + 1 ครั้งต่อการบันทึกของแอดมิน
     - `useRedeemOpen` ตั้ง timer ไปที่จังหวะที่สถานะจะเปลี่ยนจริง (`redeemWindow.nextChangeAt`: เวลาเปิด / สิ้นวัน) แทนการเช็คทุก 30 วิ (เดิมปุ่มช้าได้ถึง 30 วิ) → ปุ่มเปลี่ยนที่ **เวลาเปิดพอดี** (เทสต์ยืนยันถึงระดับ ms ด้วยนาฬิกาปลอม; ถ้า timer ทำงานก่อนเวลาเล็กน้อยก็ตั้งใหม่ตามเวลาที่เหลือ); ถ้าจังหวะนั้นไกลเกิน 30 วิ จะตื่นมาเช็คใหม่ทุก 30 วิ (`MAX_WAIT_MS` กันนาฬิกากระโดด/timer ถูกชะลอ); ถ้าเวลาไม่มีผลต่อสถานะอีกแล้ว (ไม่ล็อกเวลา / เลยวันที่กำหนด) ไม่ตั้ง timer เลย; และเช็คใหม่ทันทีตอนกลับมาที่หน้า (`visibilitychange` / `focus` / `pageshow` — มือถือหยุด timer ตอนล็อกจอหรืออยู่พื้นหลัง)
     - คำนวณด้วย **เวลาไทย (UTC+7) เหมือน `isRedeemOpen()` ใน rules** ไม่ขึ้นกับเขตเวลาของเครื่อง · ⚠️ แต่ยังอิง **นาฬิกาเครื่อง** (`Date.now()`): นาฬิกาเร็ว = ปุ่มติดก่อนเวลาแต่กดแล้ว server ปฏิเสธ (ขึ้นข้อความ error ภาษาอังกฤษของ Firestore เพราะ `redeemReward` ไม่แปลง `permission-denied`), นาฬิกาช้า = ปุ่มติดช้า
     - ค่า default ระหว่างรอค่าแรกจากฐานข้อมูลคือ "ล็อก 15:00" (`DEFAULT_REDEEM_CFG`); ถ้าไม่มีเอกสาร `settings/redeem` เลย ฝั่ง rules ถือว่าเปิดตลอด แต่หน้านี้ใช้ค่า default ล็อก 15:00 (ปกติแอดมินบันทึกค่าไว้แล้วจึงไม่เจอ)
-  - **หมดแล้ว / มีคนแลกตัดหน้า** → ปุ่ม "หมดแล้ว" กดได้ (ไม่ disable) เด้ง popup "ไม่ทันจ้า! มีคนตัดหน้า" (รูป `iconlol.png`, modal-slideup) — ดักจาก error `'ของหมดแล้ว'` ใน transaction ด้วย
+  - **หมดแล้ว / มีคนแลกตัดหน้า** → ปุ่ม "หมดแล้ว" กดได้ (ไม่ disable) เด้ง popup "ไม่ทันจ้า! มีคนตัดหน้า" (รูป `iconlol.webp`, modal-slideup) — ดักจาก error `'ของหมดแล้ว'` ใน transaction ด้วย
   - **ยังมีรายการรออนุมัติของชิ้นนั้นค้างอยู่** → ปุ่ม disable แสดง `"รออนุมัติอยู่"` (ต้องรอ HR อนุมัติหรือปฏิเสธก่อนถึงจะแลกชิ้นเดิมเพิ่มได้) + ล็อก `useRef` กันแตะปุ่มยืนยันเบิ้ล + query เช็คซ้ำกับ Firestore ก่อนยิง transaction
   - รางวัล `requireProof` → ต้องแนบรูปหลักฐาน (Cloudinary) ก่อนยืนยัน
-- แลกแล้ว → หักแต้ม + ลดสต็อก + สร้าง transaction (`approval: 'รออนุมัติ'`) **ใน `runTransaction` เดียว (atomic)** ด้วย `tx.set` — กันกรณีแต้มหายแต่ไม่มีประวัติ (`pointsDb.redeemReward`; ก่อน commit `0fe6fed` 18 มิ.ย. 2026 ยังเขียนประวัติแยกหลัง transaction — แลกช่วง 15–18 มิ.ย. อาจมีแต้มหักแต่ไม่มีแถว); เด้ง **Popup แลกรางวัลสำเร็จ** (รูป `iconcheck.png`, `.modal-slideup`) แสดงชื่อรางวัล/แต้มที่ใช้/แต้มคงเหลือ/สถานะรอ HR อนุมัติ พร้อมปุ่ม "ดูประวัติการแลก" และ "ตกลง"
+- แลกแล้ว → หักแต้ม + ลดสต็อก + สร้าง transaction (`approval: 'รออนุมัติ'`) **ใน `runTransaction` เดียว (atomic)** ด้วย `tx.set` — กันกรณีแต้มหายแต่ไม่มีประวัติ (`pointsDb.redeemReward`; ก่อน commit `0fe6fed` 18 มิ.ย. 2026 ยังเขียนประวัติแยกหลัง transaction — แลกช่วง 15–18 มิ.ย. อาจมีแต้มหักแต่ไม่มีแถว); เด้ง **Popup แลกรางวัลสำเร็จ** (รูป `iconcheck.webp`, `.modal-slideup`) แสดงชื่อรางวัล/แต้มที่ใช้/แต้มคงเหลือ/สถานะรอ HR อนุมัติ พร้อมปุ่ม "ดูประวัติการแลก" และ "ตกลง"
   - **ราคาที่หักใช้ค่าล่าสุดในฐานข้อมูล** ไม่ใช่ราคาที่หน้าจอโหลดค้างไว้: แอดมินเพิ่งแก้ราคา → ไม่หักแต้ม ปิดกล่องยืนยัน แจ้งข้อความ + โหลดรางวัลใหม่ให้เห็นราคาล่าสุด (`PRICE_CHANGED`)
 - popup แจ้งเตือนเมื่อ admin อนุมัติ (จำด้วย localStorage `approvedSeen_<email>`) — เช็คเฉพาะตอนเปิดหน้า; รายการของตัวเองดึง **ครั้งเดียว** (`loadMyTransactions`) ใช้ทำทั้งล็อกรางวัลที่รออนุมัติ, popup "แต้มที่ได้รับ", และ popup "อนุมัติแล้ว!" (เดิมยิงคิวรีเดียวกันสองรอบ)
 
 ### Announcements.jsx (ประกาศ)
-- โลโก้ iconmegaphone.png + กล่องคำพูด, ฟอนต์ทั้งหน้าเป็น Itim
+- โลโก้ iconmegaphone.webp + กล่องคำพูด, ฟอนต์ทั้งหน้าเป็น Itim
 - แสดงประกาศ + ถ้ามี PDF วาดทุกหน้าเป็นรูปเรียงจากบนลงล่างในการ์ดเดียว (Cloudinary `pg_1` ถึง `pg_N` ตาม `pageCount`; ประกาศเก่าไม่มี pageCount = 1 หน้า; `loading="lazy"`) + ลิงก์เปิดต้นฉบับ
 - **เลขแดงประกาศใหม่** (BottomNav): อ่าน id ประกาศ **ครั้งเดียวต่อรอบเปิดแอป** ผ่าน `announcementsCache.js` เปลี่ยนหน้าแล้วคำนวณจาก cache + localStorage (ไม่ยิง Firestore ซ้ำ); หน้านี้อ่านรายการของตัวเองอยู่แล้วจึงส่ง id ต่อให้ cache (`setAnnouncementIds`) · ⚠️ ประกาศที่โพสต์ตอนพนักงานเปิดแอปค้างอยู่ เลขแดงจะขึ้นตอนเปิดแอปครั้งถัดไป
 
 ### History.jsx (ประวัติการแลก)
-- โลโก้ iconcheck.png + กล่องคำพูด
+- โลโก้ iconcheck.webp + กล่องคำพูด
 - แสดงรายการที่ **แลกรางวัลเอง (มี `rewardId`)** + **รายการที่ admin บันทึกแทนให้ (`addedByAdmin`)** — ไม่รวมแค่ admin ปรับแต้มเฉยๆ (กรองด้วย `isRedemption` จาก `pointsLedger.js`)
   - ⚠️ เดิมกรองด้วย `t.rewardId` อย่างเดียว ทำให้รายการที่ admin กด "🎁 บันทึกการแลก" (ซึ่ง `rewardId: null`) **ไม่ขึ้นในมือถือ** — ต้องกรองด้วย `t.rewardId || t.addedByAdmin`
   - ⚠️ ต้องเป็น `pointsUsed >= 0` ด้วย: แถว "เพิ่มแต้ม" ที่ปุ่มเพิ่มรายการเวอร์ชันเก่าสร้าง (`addedByAdmin` แต่ติดลบ) **ไม่ขึ้นในหน้านี้** (เดิมโผล่เป็น "--500" และหักลด "แต้มที่ใช้ไป") — regression test: `pages/History.test.js`
@@ -331,15 +333,34 @@ admin เห็น sidebar ซ้าย (เมนูเต็ม) — บนจ
 - **ธีมสี Peach & Coral** — กำหนดที่ `:root` (`--bg`, `--primary`, `--primary-dark`, `--border` ฯลฯ) แก้ที่เดียวเปลี่ยนทั้งแอป
 - **ฟอนต์**: Nunito (หลักฝั่งพนักงาน) + **Itim** (กล่องคำพูด, drawer พนักงาน, ข้อความน่ารัก) + **Sarabun** (หน้า admin) — import บรรทัดบนสุดของ index.css
   - **หน้า admin ใช้ Sarabun** — scope ที่ `.layout:not(.layout--mobile) .main` (รวมปุ่ม/ฟอร์ม/ตาราง) และ `.sidebar` + `.sidebar .speech-bubble`; ฝั่งพนักงาน (มี `.layout--mobile`) ยังเป็น Nunito/Itim
-- **sidebar admin**: โลโก้ `iconadmin.png` (100×100) + speech bubble "Admin / ดูแลระบบ" (จัดกึ่งกลาง); **ไม่มีการ์ด avatar**; กว้าง `--sidebar-w: 320px`; ไอคอนเมนูทุกอันใช้ `iconplus.png` (ตัวแปร `MENU_ICON`); สีพื้นตอนเลือกเมนู = `.sidebar .nav-item.active { background: #FBEBE7 }` (เฉพาะ admin); avatar ในตารางจัดการพนักงานใช้ `star-profile.png`
+- **sidebar admin**: โลโก้ `iconadmin.webp` (100×100) + speech bubble "Admin / ดูแลระบบ" (จัดกึ่งกลาง); **ไม่มีการ์ด avatar**; กว้าง `--sidebar-w: 320px`; ไอคอนเมนูทุกอันใช้ `iconplus.webp` (ตัวแปร `MENU_ICON`); สีพื้นตอนเลือกเมนู = `.sidebar .nav-item.active { background: #FBEBE7 }` (เฉพาะ admin); avatar ในตารางจัดการพนักงานใช้ `star-profile.webp`
 - **`.speech-bubble`** — กล่องคำพูดพื้นขาว หางชี้ซ้าย ฟอนต์ Itim (ใช้ Dashboard/Announcements/History/Sidebar)
 - **`.card`, `.btn-primary`, `.badge`, `.cost-pill`, `.stat-card`** — คลาส utility ใช้ร่วมทุกหน้า (แก้คลาส = กระทบทุกที่; อยากแยกใช้ inline style)
-- **`forceMobile`** = ไม่ใช่ admin หรือ `?preview=employee` → บังคับ layout มือถือ
-- **topbar กดทั้งแถบเพื่อเปิด drawer** (ไม่มีปุ่มแฮมเบอร์เกอร์แล้ว); พนักงานเห็นแบนเนอร์ `texttopbar.png`, admin เห็นไอคอน+ชื่อ
+- **`forceMobile`** = ไม่ใช่ admin หรือ `?preview=employee` → บังคับ layout มือถือ (และ **ไม่ render `<Sidebar />` เดสก์ท็อปเลย** — ซ่อนด้วย CSS อย่างเดียวเบราว์เซอร์ยังโหลดรูปข้างใน)
+- **topbar กดทั้งแถบเพื่อเปิด drawer** (ไม่มีปุ่มแฮมเบอร์เกอร์แล้ว); พนักงานเห็นแบนเนอร์ `texttopbar.webp`, admin เห็นไอคอน+ชื่อ
 - ตัด tap-highlight สีฟ้าตอนแตะ + focus outline ออกแล้ว (`* { -webkit-tap-highlight-color: transparent }`)
 
-### รูปภาพใน `public/` (อ้างด้วย path `/ชื่อไฟล์` — เปลี่ยนรูปทับชื่อเดิมได้โดยไม่ต้องแก้โค้ด + hard refresh)
-`icon.png` (โลโก้หัว Dashboard/topbar admin), `texttopbar.png` (แบนเนอร์ topbar พนักงาน), `Home.png` / `Megaphone.png` (ไอคอน bottom nav), `iconsleep.png` (โลโก้ drawer), `iconmegaphone.png` (หัวหน้าประกาศ), `iconcheck.png` (หัวหน้าประวัติ), `star-profile.png`, `iconadmin.png` (โลโก้ sidebar admin), `iconmove.webp` (การ์ตูนเคลื่อนไหวหน้า login — สร้างจาก `iconmove.gif` ลบพื้นหลังด้วย flood fill จากขอบให้โปร่งใส), `loginmain.png` (รูปกดเข้าสู่ระบบหน้า login), `linkcard.png` (พื้นขั้นผูกบัญชี — ช่องรหัสซ้อนทับ), `logocheck.png` (ไอคอนประวัติใน bottom nav), `iconplus.png` (ไอคอนเมนู sidebar admin), `iconcry.png` (รูปใน popup "แต้มไม่พอ!"), `iconlol.png` (รูปใน popup "ไม่ทันจ้า! มีคนตัดหน้า"), `testtext.png` / `textreward.png` / `texthistory.png` (รูปข้อความในกล่องคำพูดหน้าหลัก/ประกาศ/ประวัติ), `pointchip.png` (พื้นชิปแต้มคงเหลือ — ตัวเลขซ้อนทับ)
+### รูปภาพใน `public/` (อ้างด้วย path `/ชื่อไฟล์` — เปลี่ยนรูปทับชื่อเดิมได้โดยไม่ต้องแก้โค้ด; ผู้ใช้จะเห็นรูปใหม่ภายใน 1 วันตาม cache)
+
+⚠️ **ย่อรูปก่อนวางเสมอ** — เคยวางรูป 1024×1024 (~1.5 MB ต่อไฟล์) ทำให้หน้าหลักบนมือถือโหลดรูปรวม ~10 MB ต่อครั้ง
+ความกว้าง = ขนาดที่แสดงบนจอ × 3 · บันทึกเป็น **WebP** (รูปนิ่ง quality ~90) เช่นด้วย https://squoosh.app:
+
+| รูป | กว้าง (px) |
+|-----|-----------|
+| `Home` / `Megaphone` / `logocheck` / `iconplus` | 96 |
+| `icon` | 128 |
+| `star-profile` | 192 |
+| `iconsleep` | 240 |
+| `iconadmin` / `iconmegaphone` | 300 |
+| `iconcheck` | 336 |
+| `iconcry` / `iconlol` | 450 |
+| `linkcard` | 900 |
+| `loginmain` | 1104 |
+| `texttopbar` | 1200 |
+
+รูปเคลื่อนไหว `dashboard-mascot.webp` (มาสคอตหน้าหลัก, `.png` = สำรอง) และ `iconmove.webp`: บีบที่ quality 80 / alpha 60 โดยคงจำนวนเฟรมเดิม (ยังเป็นไฟล์ใหญ่ที่สุดของหน้าหลัก ~0.9 MB)
+
+`icon.webp` (โลโก้หัว Dashboard/topbar admin), `texttopbar.webp` (แบนเนอร์ topbar พนักงาน), `Home.webp` / `Megaphone.webp` (ไอคอน bottom nav), `iconsleep.webp` (โลโก้ drawer), `iconmegaphone.webp` (หัวหน้าประกาศ), `iconcheck.webp` (หัวหน้าประวัติ), `star-profile.webp`, `iconadmin.webp` (โลโก้ sidebar admin), `iconmove.webp` (การ์ตูนเคลื่อนไหวหน้า login — สร้างจาก `iconmove.gif` ลบพื้นหลังด้วย flood fill จากขอบให้โปร่งใส), `loginmain.webp` (รูปกดเข้าสู่ระบบหน้า login), `linkcard.webp` (พื้นขั้นผูกบัญชี — ช่องรหัสซ้อนทับ), `logocheck.webp` (ไอคอนประวัติใน bottom nav), `iconplus.webp` (ไอคอนเมนู sidebar admin), `iconcry.webp` (รูปใน popup "แต้มไม่พอ!"), `iconlol.webp` (รูปใน popup "ไม่ทันจ้า! มีคนตัดหน้า"), `testtext.png` / `textreward.png` / `texthistory.png` (รูปข้อความในกล่องคำพูดหน้าหลัก/ประกาศ/ประวัติ), `pointchip.png` (พื้นชิปแต้มคงเหลือ — ตัวเลขซ้อนทับ)
 
 ### อนิเมชัน (index.css)
 - **`.special-card`** — การ์ดรางวัลพิเศษ แสงกวาดขอบ (conic-gradient + `@property --angle`)

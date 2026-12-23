@@ -14,18 +14,18 @@ export default function Layout() {
 
   return (
     <div className={`layout ${forceMobile ? 'layout--mobile' : ''}`}>
-      {/* Desktop sidebar */}
-      <Sidebar />
+      {/* Desktop sidebar — หน้าจอแบบมือถือไม่สร้างเลย (CSS ซ่อนด้วย display:none อย่างเดียว เบราว์เซอร์ยังดาวน์โหลดรูปข้างใน) */}
+      {!forceMobile && <Sidebar />}
 
       {/* Mobile topbar (กดที่แถบเพื่อเปิดเมนู) */}
       {forceMobile ? (
         <div className="mobile-topbar" style={{ padding: 0, position: 'relative', display: 'block', cursor: 'pointer' }} onClick={() => setDrawerOpen(true)}>
-          <img src="/texttopbar.png" alt="แลกของรางวัล" style={{ width: '100%', display: 'block' }} />
+          <img src="/texttopbar.webp" alt="แลกของรางวัล" style={{ width: '100%', display: 'block' }} />
         </div>
       ) : (
         <div className="mobile-topbar" style={{ cursor: 'pointer' }} onClick={() => setDrawerOpen(true)}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <img src="/icon.png" alt="" style={{ width: 34, height: 34, objectFit: 'contain' }} />
+            <img src="/icon.webp" alt="" style={{ width: 34, height: 34, objectFit: 'contain' }} />
             <span style={{ fontSize: 15, fontWeight: 800, color: 'var(--primary-dark)' }}>ระบบสะสมแต้มแลกรางวัล</span>
           </div>
         </div>
