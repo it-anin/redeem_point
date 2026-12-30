@@ -351,7 +351,7 @@ admin เห็น sidebar ซ้าย (เมนูเต็ม) — บนจ
 | `icon` | 128 |
 | `star-profile` | 192 |
 | `iconsleep` | 240 |
-| `iconadmin` / `iconmegaphone` | 300 |
+| `iconadmin` / `iconmegaphone` (`-body`, `-ray1..3`) | 300 |
 | `iconcheck` | 336 |
 | `iconcry` / `iconlol` | 450 |
 | `linkcard` | 900 |
@@ -360,9 +360,10 @@ admin เห็น sidebar ซ้าย (เมนูเต็ม) — บนจ
 
 รูปเคลื่อนไหว `dashboard-mascot.webp` (มาสคอตหน้าหลัก, `.png` = สำรอง) และ `iconmove.webp`: บีบที่ quality 80 / alpha 60 โดยคงจำนวนเฟรมเดิม (ยังเป็นไฟล์ใหญ่ที่สุดของหน้าหลัก ~0.9 MB)
 
-`icon.webp` (โลโก้หัว Dashboard/topbar admin), `texttopbar.webp` (แบนเนอร์ topbar พนักงาน), `Home.webp` / `Megaphone.webp` (ไอคอน bottom nav), `iconsleep.webp` (โลโก้ drawer), `iconmegaphone.webp` (หัวหน้าประกาศ), `iconcheck.webp` (หัวหน้าประวัติ), `star-profile.webp`, `iconadmin.webp` (โลโก้ sidebar admin), `iconmove.webp` (การ์ตูนเคลื่อนไหวหน้า login — สร้างจาก `iconmove.gif` ลบพื้นหลังด้วย flood fill จากขอบให้โปร่งใส), `loginmain.webp` (รูปกดเข้าสู่ระบบหน้า login), `linkcard.webp` (พื้นขั้นผูกบัญชี — ช่องรหัสซ้อนทับ), `logocheck.webp` (ไอคอนประวัติใน bottom nav), `iconplus.webp` (ไอคอนเมนู sidebar admin), `iconcry.webp` (รูปใน popup "แต้มไม่พอ!"), `iconlol.webp` (รูปใน popup "ไม่ทันจ้า! มีคนตัดหน้า"), `testtext.png` / `textreward.png` / `texthistory.png` (รูปข้อความในกล่องคำพูดหน้าหลัก/ประกาศ/ประวัติ), `pointchip.png` (พื้นชิปแต้มคงเหลือ — ตัวเลขซ้อนทับ)
+`icon.webp` (โลโก้หัว Dashboard/topbar admin), `texttopbar.webp` (แบนเนอร์ topbar พนักงาน), `Home.webp` / `Megaphone.webp` (ไอคอน bottom nav), `iconsleep.webp` (โลโก้ drawer), `iconmegaphone-body.webp` + `iconmegaphone-ray1..3.webp` (ตัวการ์ตูนและคลื่นเสียง 3 แฉกแยกชั้นหัวหน้าประกาศ แยกจาก `image-originals/iconmegaphone.png`), `iconcheck.webp` (หัวหน้าประวัติ), `star-profile.webp`, `iconadmin.webp` (โลโก้ sidebar admin), `iconmove.webp` (การ์ตูนเคลื่อนไหวหน้า login — สร้างจาก `iconmove.gif` ลบพื้นหลังด้วย flood fill จากขอบให้โปร่งใส), `loginmain.webp` (รูปกดเข้าสู่ระบบหน้า login), `linkcard.webp` (พื้นขั้นผูกบัญชี — ช่องรหัสซ้อนทับ), `logocheck.webp` (ไอคอนประวัติใน bottom nav), `iconplus.webp` (ไอคอนเมนู sidebar admin), `iconcry.webp` (รูปใน popup "แต้มไม่พอ!"), `iconlol.webp` (รูปใน popup "ไม่ทันจ้า! มีคนตัดหน้า"), `testtext.png` / `textreward.png` / `texthistory.png` (รูปข้อความในกล่องคำพูดหน้าหลัก/ประกาศ/ประวัติ), `pointchip.png` (พื้นชิปแต้มคงเหลือ — ตัวเลขซ้อนทับ)
 
 ### อนิเมชัน (index.css)
+- **`.announcement-mascot`** — ตัวการ์ตูนหน้าประกาศ (หายใจเบาๆ + คลื่นเสียง 3 แฉกกระพริบไล่จังหวะ; แตะแล้วเด้งตะโกนพร้อมวงคลื่นเสียงกระจาย ด้วยคู่คลาสสลับ `.is-shouting-a` / `.is-shouting-b` เพื่อแตะซ้ำได้ทันทีโดยไม่ remount `<img>` และรองรับ `prefers-reduced-motion`)
 - **`.special-card`** — การ์ดรางวัลพิเศษ แสงกวาดขอบ (conic-gradient + `@property --angle`)
 - **`.neon-glow`** — ชิปแต้มเรืองนีออนชมพูฟุ้ง (กระพริบ, box-shadow)
 - **`.img-glow`** — แสงเรืองรอบ **รูปข้อความ** (PNG โปร่งใส) ด้วย `filter: drop-shadow` เรืองตามรูปทรงตัวอักษร (ใช้กับ speech bubble รูป mobile)

@@ -77,4 +77,43 @@ describe('employee announcements', () => {
     ])
     expect(srcsOf(oldCard)).toEqual(['https://res.cloudinary.com/demo/image/upload/pg_1,w_1200,q_auto/v1/old.jpg'])
   })
+
+  it('แสดงตัวการ์ตูนประกาศแยกชั้นคลื่นเสียงและแตะให้ตะโกนซ้ำได้ก่อนกลับสู่สถานะหายใจเบาๆ', async () => {
+    jest.useFakeTimers()
+    try {
+      getDocs.mockResolvedValue({ docs: [] })
+      await act(async () => root.render(<Announcements />))
+
+      const mascot = container.querySelector('button.announcement-mascot')
+      expect(mascot).not.toBeNull()
+      const layerSrcs = [...mascot.querySelectorAll('img')].map(img => img.getAttribute('src'))
+      expect(layerSrcs).toEqual([
+        '/iconmegaphone-body.webp',
+        '/iconmegaphone-ray1.webp',
+        '/iconmegaphone-ray2.webp',
+        '/iconmegaphone-ray3.webp',
+      ])
+      expect(mascot.className).not.toContain('is-shouting-')
+
+      // แตะครั้งแรก → เล่นแอนิเมชันตะโกนชุด a
+      await act(async () => mascot.click())
+      expect(mascot.className).toContain('is-shouting-a')
+
+      // แตะซ้ำระหว่างกำลังตะโกน → สลับเป็นชุด b เพื่อรีสตาร์ตทันทีและรีเซ็ตเวลา
+      await act(async () => { jest.advanceTimersByTime(300) })
+      await act(async () => mascot.click())
+      expect(mascot.className).toContain('is-shouting-b')
+      expect(mascot.className).not.toContain('is-shouting-a')
+
+      // ผ่านไป 500ms หลังแตะครั้งที่สอง ยังต้องอยู่ในจังหวะตะโกน (ยังไม่หลุดจาก timer รอบแรก)
+      await act(async () => { jest.advanceTimersByTime(500) })
+      expect(mascot.className).toContain('is-shouting-b')
+
+      // ครบระยะ 740ms → กลับสู่จังหวะหายใจเบาๆ
+      await act(async () => { jest.advanceTimersByTime(240) })
+      expect(mascot.className).not.toContain('is-shouting-')
+    } finally {
+      jest.useRealTimers()
+    }
+  })
 })

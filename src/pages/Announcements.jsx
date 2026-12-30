@@ -5,12 +5,28 @@ import { useAuth } from '../context/AuthContext'
 import { setAnnouncementIds } from '../announcementsCache'
 import { pageCountOf, pageImageUrl } from '../announcementPdf'
 
+const SHOUT_DURATION_MS = 740
+
 export default function Announcements() {
   const { user } = useAuth()
   const [items, setItems] = useState([])
   const [loading, setLoading] = useState(true)
   const [currentIndex, setCurrentIndex] = useState(0)
+  const [shoutPhase, setShoutPhase] = useState(null) // null = หายใจเบาๆ, 'a' | 'b' = สลับเพื่อแตะตะโกนซ้ำได้ทันที
   const listRef = useRef(null)
+  const shoutTimerRef = useRef(null)
+
+  useEffect(() => () => {
+    clearTimeout(shoutTimerRef.current)
+  }, [])
+
+  const triggerMascotShout = () => {
+    clearTimeout(shoutTimerRef.current)
+    setShoutPhase(prev => (prev === 'a' ? 'b' : 'a'))
+    shoutTimerRef.current = setTimeout(() => {
+      setShoutPhase(null)
+    }, SHOUT_DURATION_MS)
+  }
 
   useEffect(() => {
     const fetch = async () => {
@@ -62,7 +78,21 @@ export default function Announcements() {
     <div style={{ fontFamily: 'Itim, sans-serif' }}>
       <div className="page-header">
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <img src="/iconmegaphone.webp" alt="" style={{ width: 100, height: 100, objectFit: 'contain', flexShrink: 0 }} />
+          <button
+            type="button"
+            className={`announcement-mascot${shoutPhase ? ` is-shouting-${shoutPhase}` : ''}`}
+            onClick={triggerMascotShout}
+            aria-label="แตะตัวการ์ตูนประกาศ"
+          >
+            <span className="announcement-mascot-shadow" aria-hidden="true" />
+            <span className="announcement-mascot-rig">
+              <img src="/iconmegaphone-body.webp" alt="" className="announcement-mascot-layer" />
+              <span className="announcement-mascot-ring" aria-hidden="true" />
+              <img src="/iconmegaphone-ray1.webp" alt="" className="announcement-mascot-layer announcement-mascot-ray announcement-mascot-ray-1" />
+              <img src="/iconmegaphone-ray2.webp" alt="" className="announcement-mascot-layer announcement-mascot-ray announcement-mascot-ray-2" />
+              <img src="/iconmegaphone-ray3.webp" alt="" className="announcement-mascot-layer announcement-mascot-ray announcement-mascot-ray-3" />
+            </span>
+          </button>
           <div className="speech-bubble" style={{ padding: '5px 10px' }}>
             <img src="/textreward.png" alt="" className="img-glow" style={{ maxWidth: 170, height: 'auto', objectFit: 'contain', display: 'block' }} />
           </div>
