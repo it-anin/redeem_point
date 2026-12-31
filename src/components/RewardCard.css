@@ -143,8 +143,55 @@
 .reward-doodle[data-state='soldout'] .reward-doodle__media img { opacity: .58; }
 .reward-doodle[data-state='soldout'] .reward-doodle__cost { opacity: .65; }
 .reward-doodle[data-state='scheduled'] .reward-doodle__redeem { background: #fff4e8; border-color: #eddbbf; color: #8a643e; font-size: 11px; gap: 4px; }
+.reward-doodle[data-state='scheduled'][data-countdown] .reward-doodle__redeem {
+  background: #fff0dc;
+  border-color: #e2be96;
+  color: #8a5628;
+  font-size: 12px;
+  gap: 5px;
+}
+.reward-doodle[data-state='scheduled'][data-countdown='soon'] .reward-doodle__redeem {
+  background: #fde2c2;
+  border-color: #d69d66;
+  color: #7f4118;
+  box-shadow: 0 2px 8px rgba(199, 134, 68, 0.22);
+}
+.reward-doodle[data-state='scheduled'][data-countdown='final'] .reward-doodle__redeem {
+  background: linear-gradient(180deg, #fce0b8 0%, #f8cf9f 100%);
+  border-color: #c67d3e;
+  color: #73330f;
+  animation: reward-countdown-pulse 1s ease-in-out infinite;
+}
+.reward-doodle__countdown-label {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+  white-space: nowrap;
+}
+.reward-doodle__countdown-digits {
+  font-family: 'Nunito', sans-serif;
+  font-size: 13px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.2px;
+}
+.reward-doodle[data-state='ready'][data-unlocked='true'] .reward-doodle__redeem {
+  animation: reward-unlock-pop 0.52s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
 .reward-doodle[data-state='pending'] .reward-doodle__redeem { background: #fff4e8; border-color: #eddbbf; color: #8a643e; }
 .reward-doodle[data-state='insufficient'] .reward-doodle__redeem { background: #fff5ee; border-color: #e9c4ac; color: #8c5738; }
+
+@keyframes reward-countdown-pulse {
+  0%, 100% { transform: scale(1); box-shadow: 0 0 0 0 rgba(198, 125, 62, 0.34); }
+  50%      { transform: scale(1.028); box-shadow: 0 0 0 4px rgba(198, 125, 62, 0.14); }
+}
+
+@keyframes reward-unlock-pop {
+  0%   { transform: scale(0.92); box-shadow: 0 0 0 0 rgba(199, 149, 112, 0.55); }
+  45%  { transform: scale(1.06); box-shadow: 0 0 0 7px rgba(199, 149, 112, 0.18); }
+  75%  { transform: scale(0.985); box-shadow: 0 0 0 10px rgba(199, 149, 112, 0); }
+  100% { transform: scale(1); box-shadow: 0 0 0 0 rgba(199, 149, 112, 0); }
+}
 
 @media (max-width: 365px) {
   .reward-doodle { padding-inline: 10px; }
@@ -155,4 +202,6 @@
 
 @media (prefers-reduced-motion: reduce) {
   .reward-doodle__redeem { transition: none; }
+  .reward-doodle[data-state='scheduled'][data-countdown='final'] .reward-doodle__redeem,
+  .reward-doodle[data-state='ready'][data-unlocked='true'] .reward-doodle__redeem { animation: none; }
 }

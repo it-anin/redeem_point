@@ -20,14 +20,29 @@ function DoodleIcon({ name }) {
   )
 }
 
-export default function RewardCard({ reward, state, disabled, buttonLabel, onRedeem }) {
+export default function RewardCard({
+  reward,
+  state,
+  disabled,
+  buttonLabel,
+  countdownTime = null,
+  countdownPhase = 'none',
+  justUnlocked = false,
+  onRedeem,
+}) {
   const special = reward.type === 'special'
   const outOfStock = !reward.unlimited && reward.stock === 0
   const valueIndex = reward.name?.indexOf('มูลค่า') ?? -1
   const actionIcon = (state === 'scheduled' || state === 'pending') ? 'clock' : state === 'paused' ? 'pause' : outOfStock ? 'close' : 'arrow'
 
   return (
-    <article className="reward-doodle" data-state={state} aria-label={reward.name}>
+    <article
+      className="reward-doodle"
+      data-state={state}
+      data-countdown={state === 'scheduled' && countdownPhase !== 'none' ? countdownPhase : undefined}
+      data-unlocked={state === 'ready' && justUnlocked ? 'true' : undefined}
+      aria-label={reward.name}
+    >
       <span className={`reward-doodle__stock${outOfStock ? ' is-empty' : !reward.unlimited && reward.stock <= 3 ? ' is-low' : ''}`}>
         <DoodleIcon name={reward.unlimited ? 'infinity' : outOfStock ? 'close' : 'gift'} />
         {reward.unlimited ? 'ไม่จำกัด' : outOfStock ? 'หมดแล้ว' : `เหลือ ${reward.stock}`}
@@ -53,7 +68,14 @@ export default function RewardCard({ reward, state, disabled, buttonLabel, onRed
       </div>
       <button type="button" className="reward-doodle__redeem" disabled={disabled} onClick={onRedeem} aria-label={`${buttonLabel} — ${reward.name}`}>
         <DoodleIcon name={actionIcon} />
-        <span>{buttonLabel}</span>
+        {countdownTime ? (
+          <span className="reward-doodle__countdown-label">
+            <span>อีก </span>
+            <span className="reward-doodle__countdown-digits">{countdownTime}</span>
+          </span>
+        ) : (
+          <span>{buttonLabel}</span>
+        )}
       </button>
     </article>
   )

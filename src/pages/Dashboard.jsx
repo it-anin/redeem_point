@@ -6,7 +6,9 @@ import { useAuth } from '../context/AuthContext'
 import RewardCard from '../components/RewardCard'
 import RewardSectionLabel from '../components/RewardSectionLabel'
 import { redeemReward } from '../pointsDb'
-import { useRedeemOpen } from '../useRedeemOpen'
+import { useRedeemStatus } from '../useRedeemOpen'
+import { formatCountdown } from '../redeemWindow'
+import { syncServerClock } from '../serverClock'
 import { isPendingRedemption } from '../utils/transactions'
 
 // อัปโหลดรูปขึ้น Cloudinary (unsigned) แล้วคืน URL
@@ -92,9 +94,12 @@ export default function Dashboard() {
   const [received, setReceived] = useState([]) // แต้มที่ได้รับเดือนนี้ (HR เพิ่มให้)
   const [approvedModal, setApprovedModal] = useState(false)
   const [approvedList, setApprovedList] = useState([]) // รางวัลที่เพิ่งได้รับการอนุมัติ
-  // เวลาเปิดแลก (อ่านจาก settings/redeem ที่ admin ตั้ง) + สถานะเปิด/ปิดตอนนี้
+  // เวลาเปิดแลก (อ่านจาก settings/redeem ที่ admin ตั้ง) + สถานะเปิด/นับถอยหลังตอนนี้
   const [redeemCfg, setRedeemCfg] = useState(DEFAULT_REDEEM_CFG)
-  const redeemOpen = useRedeemOpen(redeemCfg) // ล็อกเวลา: ปุ่มเปลี่ยนพอดีเวลาเอง (master switch อ่านจาก redeemCfg.open แยกต่างหาก)
+  const [cfgLoaded, setCfgLoaded] = useState(false)
+  const [justUnlocked, setJustUnlocked] = useState(false)
+  const redeemStatus = useRedeemStatus(redeemCfg) // ล็อกเวลา + นับถอยหลัง ≤ 15 นาที: ปุ่มเปลี่ยนพอดีเวลาเอง (master switch อ่านจาก redeemCfg.open แยกต่างหาก)
+  const redeemOpen = redeemStatus.open
 
   useEffect(() => {
     fetchRewards()
@@ -106,10 +111,34 @@ export default function Dashboard() {
   useEffect(() => {
     return onSnapshot(
       doc(db, 'settings', 'redeem'),
-      (snap) => setRedeemCfg({ ...DEFAULT_REDEEM_CFG, ...snap.data() }), // เอกสารไม่มี → data() = undefined → ใช้ค่า default
-      () => { /* อ่านไม่ได้ชั่วคราว (เน็ตหลุด/โควตา) → คงค่าเดิมไว้ */ }
+      (snap) => {
+        setRedeemCfg({ ...DEFAULT_REDEEM_CFG, ...snap.data() }) // เอกสารไม่มี → data() = undefined → ใช้ค่า default
+        setCfgLoaded(true)
+      },
+      () => {
+        // อ่านไม่ได้ชั่วคราว (เน็ตหลุด/โควตา) → คงค่าเดิมไว้
+        setCfgLoaded(true)
+      }
     )
   }, [])
+
+  // เด้งแอนิเมชัน pop สั้นๆ เฉพาะเมื่อปุ่มเปลี่ยนจาก "รอเวลาเปิด" → "เปิดแล้ว" สดๆ บนหน้าจอ (ไม่เด้งตอนเพิ่งโหลดหน้า)
+  const prevUnlockRef = useRef({ loaded: false, open: redeemOpen, masterClosed: redeemCfg.open === false })
+  useEffect(() => {
+    const masterClosed = redeemCfg.open === false
+    const prev = prevUnlockRef.current
+    prevUnlockRef.current = { loaded: cfgLoaded, open: redeemOpen, masterClosed }
+    if (!redeemOpen || masterClosed) {
+      setJustUnlocked(false)
+      return
+    }
+    if (!prev.loaded || !cfgLoaded) return
+    if (!prev.open && !prev.masterClosed) {
+      setJustUnlocked(true)
+      const timer = setTimeout(() => setJustUnlocked(false), 650)
+      return () => clearTimeout(timer)
+    }
+  }, [cfgLoaded, redeemOpen, redeemCfg.open])
 
   // แต้มเปลี่ยน (admin เพิ่ม/หัก หรือเราแลกเอง — profile อัปเดตสดจาก AuthContext) → โหลดรายการของเราใหม่
   // ให้ popup "แต้มที่ได้รับเดือนนี้" และสถานะรางวัลที่รออนุมัติตรงกับข้อมูลจริง (รอบแรกตอนเปิดหน้าโหลดไปแล้วด้านบน จึงข้าม)
@@ -269,6 +298,14 @@ export default function Dashboard() {
         setProofFile(null)
         setErrMsg(e.message)
         fetchRewards()
+      } else if (e?.code === 'permission-denied' || String(e?.code || '').endsWith('permission-denied')) {
+        // เวลาเซิร์ฟเวอร์ยังไม่ถึงเวลาเปิด (คลาดเคลื่อนเสี้ยววินาที) หรือแอดมินเพิ่งปิดการแลก → ค้างกล่องยืนยันไว้ให้กดซ้ำได้ทันที + ซิงก์เวลาใหม่
+        syncServerClock({ force: true })
+        setErrMsg(
+          redeemCfg.open === false
+            ? 'ขณะนี้งดแลกชั่วคราว กรุณาลองใหม่ภายหลัง'
+            : 'ยังไม่ถึงเวลาเปิดแลก กรุณากดยืนยันอีกครั้ง'
+        )
       } else {
         setErrMsg(e.message)
       }
@@ -290,7 +327,22 @@ export default function Dashboard() {
     // รางวัลที่มีรายการรออนุมัติค้างอยู่จะล็อกปุ่มไม่ให้กดซ้ำ; ของหมดและแต้มไม่พอยังกดเพื่อเปิด popup เดิมได้
     const disabled = isPending || (blocked && !outOfStock)
     const state = isPending ? 'pending' : outOfStock ? 'soldout' : masterClosed ? 'paused' : !redeemOpen ? 'scheduled' : !canAfford ? 'insufficient' : 'ready'
-    const buttonLabel = isPending ? 'รออนุมัติอยู่' : outOfStock ? 'หมดแล้ว' : masterClosed ? 'งดแลกชั่วคราว' : !redeemOpen ? `เปิดแลก ${fmtWhen(redeemCfg)} น.` : !canAfford ? 'แต้มไม่พอ!' : 'แลกเลย!'
+    const countdownActive = state === 'scheduled' && redeemStatus.inCountdown && redeemStatus.remainingSec != null
+    const countdownTime = countdownActive ? formatCountdown(redeemStatus.remainingSec) : null
+    const countdownPhase = countdownActive ? redeemStatus.phase : 'none'
+    const buttonLabel = isPending
+      ? 'รออนุมัติอยู่'
+      : outOfStock
+        ? 'หมดแล้ว'
+        : masterClosed
+          ? 'งดแลกชั่วคราว'
+          : countdownTime
+            ? `อีก ${countdownTime}`
+            : !redeemOpen
+              ? `เปิดแลก ${fmtWhen(redeemCfg)} น.`
+              : !canAfford
+                ? 'แต้มไม่พอ!'
+                : 'แลกเลย!'
 
     return (
       <RewardCard
@@ -299,6 +351,9 @@ export default function Dashboard() {
         state={state}
         disabled={disabled}
         buttonLabel={buttonLabel}
+        countdownTime={countdownTime}
+        countdownPhase={countdownPhase}
+        justUnlocked={justUnlocked && state === 'ready'}
         onRedeem={() => {
           if (isPending) return
           if (outOfStock) { setSoldOut(true); return }

@@ -1,4 +1,11 @@
-import { isOpenAt, nextChangeAt } from './redeemWindow'
+import {
+  COUNTDOWN_WINDOW_MS,
+  formatCountdown,
+  getRedeemCountdown,
+  isOpenAt,
+  nextChangeAt,
+  nextTickDelayMs,
+} from './redeemWindow'
 
 // เวลาไทย (UTC+7) → epoch ms (Date.UTC รับชั่วโมงติดลบได้ = ย้อนไปวันก่อน)
 const thai = (y, m, d, h = 0, mi = 0, s = 0, ms = 0) => Date.UTC(y, m - 1, d, h - 7, mi, s, ms)
@@ -92,5 +99,67 @@ describe('nextChangeAt — จังหวะถัดไปที่สถา�
       expect(isOpenAt(cfg, next - 1)).toBe(before)
       expect(isOpenAt(cfg, next)).toBe(!before)
     }
+  })
+})
+
+describe('getRedeemCountdown & formatCountdown — นับถอยหลังเมื่อเหลือ ≤ 15 นาที ก่อนเวลาเปิด', () => {
+  test('นอกช่วง 15 นาที (> 900,000 ms) ยังไม่นับถอยหลัง; พอดี 15:00.000 เริ่มนับทันที', () => {
+    expect(COUNTDOWN_WINDOW_MS).toBe(15 * 60 * 1000)
+
+    const before = getRedeemCountdown(DAILY_15, thai(2026, 10, 12, 14, 44, 59, 999))
+    expect(before).toMatchObject({ open: false, inCountdown: false, remainingSec: null, phase: 'none' })
+
+    const exact15m = getRedeemCountdown(DAILY_15, thai(2026, 10, 12, 14, 45, 0, 0))
+    expect(exact15m).toMatchObject({ open: false, inCountdown: true, remainingSec: 900, phase: 'counting' })
+    expect(formatCountdown(exact15m.remainingSec)).toBe('15:00')
+  })
+
+  test('แบ่งเฟสความเร่งด่วนถูกต้อง: counting (15:00..01:01) → soon (01:00..00:11) → final (00:10..00:01) → open', () => {
+    expect(getRedeemCountdown(DAILY_15, thai(2026, 10, 12, 14, 58, 59, 999))).toMatchObject({ remainingSec: 61, phase: 'counting' })
+    expect(getRedeemCountdown(DAILY_15, thai(2026, 10, 12, 14, 59, 0, 0))).toMatchObject({ remainingSec: 60, phase: 'soon' })
+    expect(getRedeemCountdown(DAILY_15, thai(2026, 10, 12, 14, 59, 49, 999))).toMatchObject({ remainingSec: 11, phase: 'soon' })
+    expect(getRedeemCountdown(DAILY_15, thai(2026, 10, 12, 14, 59, 50, 0))).toMatchObject({ remainingSec: 10, phase: 'final' })
+    expect(getRedeemCountdown(DAILY_15, thai(2026, 10, 12, 14, 59, 59, 999))).toMatchObject({ remainingSec: 1, phase: 'final' })
+    expect(getRedeemCountdown(DAILY_15, thai(2026, 10, 12, 15, 0, 0, 0))).toMatchObject({ open: true, inCountdown: false, remainingSec: null, phase: 'none' })
+  })
+
+  test('เปิดอยู่แล้วใกล้เที่ยงคืน หรือเจาะจงวันที่ที่ผ่านไปแล้ว → ไม่นับถอยหลัง', () => {
+    expect(getRedeemCountdown(DAILY_15, thai(2026, 10, 12, 23, 55, 0))).toMatchObject({ open: true, inCountdown: false, phase: 'none' })
+    expect(getRedeemCountdown(ON_DATE, thai(2026, 10, 13, 14, 55, 0))).toMatchObject({ open: false, inCountdown: false, remainingSec: null, phase: 'none' })
+    expect(getRedeemCountdown(ON_DATE, thai(2026, 10, 12, 14, 55, 0))).toMatchObject({ open: false, inCountdown: true, remainingSec: 300, phase: 'counting' })
+  })
+
+  test('formatCountdown แปลงวินาทีเป็น MM:SS อย่างถูกต้อง', () => {
+    expect(formatCountdown(900)).toBe('15:00')
+    expect(formatCountdown(899)).toBe('14:59')
+    expect(formatCountdown(60)).toBe('01:00')
+    expect(formatCountdown(59)).toBe('00:59')
+    expect(formatCountdown(1)).toBe('00:01')
+    expect(formatCountdown(0)).toBe('00:00')
+  })
+})
+
+describe('nextTickDelayMs — ตื่นพอดีขอบเข้าช่วงนับถอยหลังและขอบวินาทีเป๊ะ', () => {
+  test('ไม่ล็อกเวลา / เลยวันที่กำหนด → null', () => {
+    expect(nextTickDelayMs({ ...DAILY_15, enabled: false }, thai(2026, 10, 12, 10, 0))).toBeNull()
+    expect(nextTickDelayMs(ON_DATE, thai(2026, 10, 13, 10, 0))).toBeNull()
+  })
+
+  test('ไกลกว่า 15 นาที → เพดาน 30 วิ และใกล้ขอบ 15 นาทีจะตื่นพอดีขอบเข้าโหมดนับถอยหลัง', () => {
+    expect(nextTickDelayMs(DAILY_15, thai(2026, 10, 12, 10, 0))).toBe(30000)
+    expect(nextTickDelayMs(DAILY_15, thai(2026, 10, 12, 14, 44, 55, 0))).toBe(5000)
+    expect(nextTickDelayMs(DAILY_15, thai(2026, 10, 12, 14, 44, 59, 999))).toBe(1)
+  })
+
+  test('ในช่วงนับถอยหลัง (≤ 15 นาที) → ตื่นตรงขอบวินาทีที่เลขลดลงพอดี และเปิดพอดี ms', () => {
+    expect(nextTickDelayMs(DAILY_15, thai(2026, 10, 12, 14, 45, 0, 0))).toBe(1000)   // 15:00 → 14:59 อีก 1000 ms
+    expect(nextTickDelayMs(DAILY_15, thai(2026, 10, 12, 14, 45, 0, 550))).toBe(450)  // 15:00 → 14:59 อีก 450 ms
+    expect(nextTickDelayMs(DAILY_15, thai(2026, 10, 12, 14, 59, 59, 0))).toBe(1000)  // 00:01 → เปิด อีก 1000 ms
+    expect(nextTickDelayMs(DAILY_15, thai(2026, 10, 12, 14, 59, 59, 999))).toBe(1)   // 00:01 → เปิด อีก 1 ms
+  })
+
+  test('ช่วงเปิดอยู่ (รอปิดเที่ยงคืน) → รอไม่เกิน 30 วิ ไม่ตื่นทุกวินาที', () => {
+    expect(nextTickDelayMs(DAILY_15, thai(2026, 10, 12, 23, 55, 0, 0))).toBe(30000)
+    expect(nextTickDelayMs(DAILY_15, thai(2026, 10, 12, 23, 59, 55, 0))).toBe(5000)
   })
 })

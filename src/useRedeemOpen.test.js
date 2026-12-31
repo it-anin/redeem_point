@@ -1,7 +1,8 @@
 import * as React from 'react'
 import { createRoot } from 'react-dom/client'
 import { act as domAct } from 'react-dom/test-utils'
-import { useRedeemOpen } from './useRedeemOpen'
+import { useRedeemOpen, useRedeemStatus } from './useRedeemOpen'
+import { resetServerClock, syncServerClock } from './serverClock'
 
 // ปุ่มแลกต้องเปลี่ยน "พอดีเวลา" โดยไม่ต้องรีเฟรช — ทดสอบด้วยนาฬิกาปลอม (ตรรกะคำนวณเวลาอยู่ที่ redeemWindow.test.js)
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
@@ -14,9 +15,15 @@ function Probe({ cfg }) {
   return <span>{useRedeemOpen(cfg) ? 'OPEN' : 'CLOSED'}</span>
 }
 
+function StatusProbe({ cfg }) {
+  const s = useRedeemStatus(cfg)
+  return <span>{`${s.open ? 'OPEN' : 'CLOSED'}|${s.inCountdown ? 'CD' : 'NO'}|${s.remainingSec ?? '-'}|${s.phase}`}</span>
+}
+
 let container, root
 beforeEach(() => {
   jest.useFakeTimers()
+  resetServerClock()
   container = document.createElement('div')
   document.body.appendChild(container)
   root = createRoot(container)
@@ -24,6 +31,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount())
   container.remove()
+  resetServerClock()
   jest.useRealTimers()
 })
 
@@ -133,4 +141,61 @@ test('ปิดหน้า (unmount): ล้าง timer และ listener ห
   act(() => { document.dispatchEvent(new Event('visibilitychange')); window.dispatchEvent(new Event('focus')) })
   expect(jest.getTimerCount()).toBe(0) // ถ้า listener ยังค้าง จะตั้ง timer ใหม่
   root = createRoot(container) // afterEach จะ unmount อีกรอบ
+})
+
+test('useRedeemStatus: เข้าโหมดนับถอยหลังพอดี 15 นาที → ไล่เฟส counting → soon → final → เปิดพอดี ms', () => {
+  const showStatus = (cfg) => act(() => { root.render(<StatusProbe cfg={cfg} />) })
+  jest.setSystemTime(thai(2026, 10, 12, 14, 44, 59, 0))
+  showStatus(DAILY_15)
+  expect(text()).toBe('CLOSED|NO|-|none')
+
+  advance(999) // 14:44:59.999
+  expect(text()).toBe('CLOSED|NO|-|none')
+  advance(1)   // 14:45:00.000 — เหลือ 15:00 พอดี
+  expect(text()).toBe('CLOSED|CD|900|counting')
+
+  advance(1000) // 14:45:01.000
+  expect(text()).toBe('CLOSED|CD|899|counting')
+
+  advance(13 * 60 * 1000 + 58 * 1000) // 14:58:59.000 (เหลือ 61 วิ)
+  expect(text()).toBe('CLOSED|CD|61|counting')
+
+  advance(1000) // 14:59:00.000 (เหลือ 60 วิ → soon)
+  expect(text()).toBe('CLOSED|CD|60|soon')
+
+  advance(49 * 1000) // 14:59:49.000 (เหลือ 11 วิ → soon)
+  expect(text()).toBe('CLOSED|CD|11|soon')
+
+  advance(1000) // 14:59:50.000 (เหลือ 10 วิ → final)
+  expect(text()).toBe('CLOSED|CD|10|final')
+
+  advance(9 * 1000 + 999) // 14:59:59.999 (เหลือ 1 วิ → final)
+  expect(text()).toBe('CLOSED|CD|1|final')
+
+  advance(1) // 15:00:00.000 → เปิดทันที
+  expect(text()).toBe('OPEN|NO|-|none')
+})
+
+test('useRedeemStatus: ชดเชยเวลาเซิร์ฟเวอร์เมื่อนาฬิกาเครื่องเร็วกว่าเซิร์ฟเวอร์ 5 วิ (ไม่ปลดล็อกก่อนเวลาจริง)', async () => {
+  const showStatus = (cfg) => act(() => { root.render(<StatusProbe cfg={cfg} />) })
+  // เครื่องบอก 15:00:00 แต่เซิร์ฟเวอร์จริงเพิ่ง 14:59:55 (header 14:59:54.500 → midpoint 14:59:55.000)
+  const deviceNow = thai(2026, 10, 12, 15, 0, 0, 0)
+  jest.setSystemTime(deviceNow)
+  showStatus(DAILY_15)
+  expect(text()).toBe('OPEN|NO|-|none') // ก่อนซิงก์ยังอิงเวลาเครื่อง
+
+  // ซิงก์เวลาเซิร์ฟเวอร์: header = 14:59:54 → midpoint = 14:59:54.500 → offset = -5500 ms (เหลือ 5.5 วิ → แสดง 6 วิ)
+  const serverHeaderMs = thai(2026, 10, 12, 14, 59, 54, 0)
+  await act(async () => {
+    await syncServerClock({
+      force: true,
+      fetchFn: async () => ({ headers: { get: () => new Date(serverHeaderMs).toUTCString() } }),
+    })
+  })
+  expect(text()).toBe('CLOSED|CD|6|final')
+
+  advance(5499) // serverNow = 14:59:59.999
+  expect(text()).toBe('CLOSED|CD|1|final')
+  advance(1)    // serverNow = 15:00:00.000 → เปิดตรงเวลาเซิร์ฟเวอร์
+  expect(text()).toBe('OPEN|NO|-|none')
 })
